@@ -11,8 +11,8 @@
 
 import { ItemView, Menu, Notice, setIcon, TFile, type WorkspaceLeaf } from "obsidian";
 
-import { parseDocument } from "../reader/document";
-import { ConfirmModal } from "./confirm";
+import { parseDocument, type ReadingMark } from "../reader/document";
+import { ConfirmModal, RenameModal } from "./confirm";
 import { describeRemoval, writtenCharsIn, type RemovalPlan } from "./remove";
 import {
 	countsByState,
@@ -21,6 +21,8 @@ import {
 	sortEntries,
 	stateOf,
 	subtitleOf,
+	progressOf,
+	reachedEndOf,
 	toEntry,
 	type LibraryEntry,
 	type ReadingState,
@@ -66,18 +68,52 @@ export interface LibraryDeps {
 	 * made, and it should not — those are the plugin's, and they move with settings.
 	 */
 	onAdd?: (files: readonly File[]) => Promise<AddedToLibrary>;
+	/**
+	 * Whether reaching the end files a document as finished without being asked.
+	 *
+	 * Read through a function rather than captured once: it is a setting, and the shelf is
+	 * open while it is changed.
+	 */
+	autoFileAsFinished: () => boolean;
+	/** Record a hand-set state on the document, or clear it back to inferred. */
+	onMark: (path: string, state: ReadingMark | undefined) => Promise<void>;
+	/** Rename the three files a row stands for, and rewrite the sidecar that names them. */
+	onRename: (
+		document: { readerPath: string; notePath: string; sourcePath: string },
+		newTitle: string,
+	) => Promise<void>;
 }
 
-/** Progress and state, recomputed when a page count finally arrives. */
-function derivedFrom(entry: LibraryEntry, pages: number): Pick<LibraryEntry, "progress" | "state"> {
+/**
+ * Progress and state, recomputed when a page count finally arrives.
+ *
+ * The page count is what makes "reached the end" answerable at all, so this is also where a
+ * row learns it has a tick to offer.
+ */
+function derivedFrom(
+	entry: LibraryEntry,
+	pages: number,
+	autoFinish: boolean,
+): Pick<LibraryEntry, "progress" | "state" | "reachedEnd"> {
 	return {
-		progress: pages > 0 ? Math.min(1, entry.page / pages) : undefined,
-		state: stateOf(entry.page, pages, entry.clips),
+		progress: progressOf({ ...entry, pages }),
+		state: stateOf(entry.page, pages, entry.clips, {
+			marked: entry.marked ? entry.state : undefined,
+			autoFinish,
+		}),
+		reachedEnd: reachedEndOf(entry.page, pages),
 	};
 }
 
 /** Rows drawn before the list waits for you to scroll. */
 const PAGE = 60;
+
+/** What the right-click menu offers, in the order a document usually travels. */
+const MARKS: readonly { state: ReadingMark; title: string; icon: string }[] = [
+	{ state: "unread", title: "Mark as unread", icon: "circle" },
+	{ state: "reading", title: "Mark as reading", icon: "book-open" },
+	{ state: "finished", title: "Mark as finished", icon: "check" },
+];
 
 export class LibraryView extends ItemView {
 	private readonly deps: LibraryDeps;
@@ -253,6 +289,7 @@ export class LibraryView extends ItemView {
 				document,
 				modified: file.stat.mtime,
 				pages: this.deps.pageCounts.get(file.path),
+				autoFinish: this.deps.autoFileAsFinished(),
 			});
 		} catch {
 			// A `.reader` that will not parse is the reader view's problem to report, not the
@@ -271,7 +308,11 @@ export class LibraryView extends ItemView {
 		const entry = this.entries.get(path);
 		if (!entry || entry.pages === pages) return;
 
-		this.entries.set(path, { ...entry, pages, ...derivedFrom(entry, pages) });
+		this.entries.set(path, {
+			...entry,
+			pages,
+			...derivedFrom(entry, pages, this.deps.autoFileAsFinished()),
+		});
 		this.revision++;
 		this.scheduleRender();
 	}
@@ -548,11 +589,62 @@ export class LibraryView extends ItemView {
 				`${Math.round(entry.progress * 100)}%`;
 		}
 
+		/*
+		 * The offer, not the act.
+		 *
+		 * A document you have read to the end is the one case where the shelf knows something
+		 * you might want it to do and must not do on its own — moving a row out of the
+		 * category you are working through loses your place. So it puts a tick on the row and
+		 * waits. With `autoFileAsFinished` on there is nothing to offer: it has already moved.
+		 */
+		if (entry.reachedEnd && entry.state !== "finished") {
+			const tick = row.createDiv({ cls: "reader-library-finish" });
+			setIcon(tick, "check");
+			asButton(tick, `Mark “${entry.title}” as finished`, () => void this.mark(entry, "finished"));
+		}
+
 		asButton(row, entry.title, () => this.deps.onOpen(entry.path));
 		this.registerDomEvent(row, "contextmenu", (event) => {
 			event.preventDefault();
 			this.showRowMenu(event, entry);
 		});
+	}
+
+	/**
+	 * Rename the document: the sidecar, the note and the source together.
+	 *
+	 * All three, because a row is three files that only look like one thing — renaming the
+	 * sidecar alone leaves a row called one thing whose note is called another. The sidecar
+	 * also stores the other two as plain paths, so it has to be rewritten, not just moved.
+	 */
+	private promptRename(entry: LibraryEntry): void {
+		new RenameModal(this.app, {
+			title: `Rename “${entry.title}”`,
+			initial: entry.title,
+			onSubmit: (name) => void this.rename(entry, name),
+		}).open();
+	}
+
+	/**
+	 * Hand the rename to the plugin, which is the only place that knows about open tabs.
+	 *
+	 * It has to: a document open in the reader is a `TextFileView` holding the sidecar in
+	 * memory, and its debounced `requestSave` will happily write that stale copy back over a
+	 * rewrite made underneath it — which is exactly what happened, leaving three correctly
+	 * renamed files and a sidecar still naming the old two.
+	 */
+	private async rename(entry: LibraryEntry, newTitle: string): Promise<void> {
+		await this.deps.onRename(
+			{ readerPath: entry.path, notePath: entry.notePath, sourcePath: entry.sourcePath },
+			newTitle,
+		);
+		await this.refresh();
+	}
+
+	/** Apply a hand-set mark and redraw, so the row moves the moment you choose. */
+	private async mark(entry: LibraryEntry, state: ReadingMark | undefined): Promise<void> {
+		await this.deps.onMark(entry.path, state);
+		await this.refresh();
 	}
 
 	/** The usual right-click menu, with removal at the bottom behind a separator. */
@@ -572,6 +664,40 @@ export class LibraryView extends ItemView {
 				.setIcon("file-text")
 				.onClick(() => void this.app.workspace.openLinkText(entry.notePath, "", false)),
 		);
+
+		menu.addItem((item) =>
+			item
+				.setTitle("Rename…")
+				.setIcon("pencil")
+				.onClick(() => this.promptRename(entry)),
+		);
+
+		menu.addSeparator();
+
+		/*
+		 * Filing by hand, which overrides whatever the position implies — including a document
+		 * you never opened and are done with anyway, and one you finished but want back in the
+		 * queue for a second pass. "Let the shelf decide" is offered only when there is a mark
+		 * to clear, so the menu does not carry a no-op.
+		 */
+		for (const choice of MARKS) {
+			if (entry.state === choice.state && entry.marked) continue;
+			menu.addItem((item) =>
+				item
+					.setTitle(choice.title)
+					.setIcon(choice.icon)
+					.onClick(() => void this.mark(entry, choice.state)),
+			);
+		}
+
+		if (entry.marked) {
+			menu.addItem((item) =>
+				item
+					.setTitle("Let the shelf decide")
+					.setIcon("rotate-ccw")
+					.onClick(() => void this.mark(entry, undefined)),
+			);
+		}
 
 		menu.addSeparator();
 

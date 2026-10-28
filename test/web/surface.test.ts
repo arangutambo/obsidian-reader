@@ -98,4 +98,33 @@ describe("WebSurface and remote images", () => {
 
 		expect(WebSurface.open(ARTICLE).imagesLoaded).toBe(false);
 	});
+
+	/*
+	 * Unless it has been asked for once, in settings.
+	 *
+	 * The per-document consent above is the right default and the wrong tax: someone who wants
+	 * pictures in their own saved articles should not click a placeholder in every one of two
+	 * thousand documents forever. The decision moves to a setting rather than disappearing.
+	 */
+	it("shows pictures from the start when the setting asks for it", () => {
+		const surface = WebSurface.open(ARTICLE, document, { loadImages: true });
+
+		expect(surface.imagesLoaded).toBe(true);
+
+		const element = surface.renderSection(1).element;
+		expect(element.querySelector("img")?.getAttribute("src")).toBe("https://cdn.example.com/meme.png");
+		expect(element.querySelector(`.${BLOCKED_IMAGE_CLASS}`)).toBeNull();
+	});
+
+	it("still tells the host nothing about where you were reading", () => {
+		const surface = WebSurface.open(ARTICLE, document, { loadImages: true });
+
+		expect(surface.renderSection(1).element.querySelector("img")?.getAttribute("referrerpolicy"))
+			.toBe("no-referrer");
+	});
+
+	it("blocks them when the setting is off, which is the default", () => {
+		expect(WebSurface.open(ARTICLE, document, { loadImages: false }).imagesLoaded).toBe(false);
+		expect(WebSurface.open(ARTICLE).imagesLoaded).toBe(false);
+	});
 });

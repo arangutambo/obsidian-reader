@@ -31,6 +31,7 @@ import {
 	type PageElement,
 } from "./render/page-element";
 import { PageWindow } from "./render/virtualiser";
+import { clampZoom, zoomForPinch } from "./render/zoom";
 import { EpubSurface } from "../epub/surface";
 import { WebSurface } from "../web/surface";
 import { VideoSurface } from "../video/surface";
@@ -59,6 +60,21 @@ export interface ReaderViewDeps {
 	assetsFolder: string;
 	/** Pages held as canvases at once. Lower on mobile, where memory is the binding limit. */
 	pageBudget: number;
+	/**
+	 * Whether a saved article shows its pictures without being asked.
+	 *
+	 * Read live rather than captured, because it is a setting and the reader is open while it
+	 * is changed.
+	 */
+	articleImages?: () => boolean;
+	/** Whether a clip writes its document section as a heading. Read live: it is a setting. */
+	sectionHeadings?: () => boolean;
+	/** How a quoted passage is written into the note. Read live: it is a setting. */
+	quoteStyle?: () => "blockquote" | "plain";
+	/** Whether the table of contents is shown. Read live: it is a setting. */
+	outlineVisible?: () => boolean;
+	/** Records a fold, so it survives the next document and the next session. */
+	onOutlineToggle?: (visible: boolean) => void;
 	/** Reports the page count once known, so the library can show progress as a fraction. */
 	onPageCount?: (readerPath: string, pages: number) => void;
 	log: Logger;
@@ -229,6 +245,7 @@ export class ReaderView extends TextFileView {
 		// removed when the view unloads without any bookkeeping here.
 		this.registerDomEvent(root, "keydown", (event) => this.onKeyDown(event));
 		this.registerDomEvent(this.scroller, "mousedown", (event) => this.onMouseDown(event));
+		this.watchPinch();
 
 		// Focusable, so the three keys have somewhere to land.
 		root.tabIndex = -1;
@@ -330,8 +347,26 @@ export class ReaderView extends TextFileView {
 	 * which keeps every position normalised and every mark correct without touching them.
 	 */
 	private async setZoom(next: number): Promise<void> {
-		const clamped = Math.min(4, Math.max(0.5, Number(next.toFixed(3))));
-		if (clamped === this.zoom) return;
+		if (!this.applyZoom(next)) return;
+		await this.rerenderVisible();
+	}
+
+	/**
+	 * The cheap half of zooming: scale the column and remember it.
+	 *
+	 * Pages are laid out by width and the width is a CSS variable, so the whole document
+	 * rescales the moment this is set — no rasterising involved. Re-rendering exists only to
+	 * make the result crisp again, which is why it is separated: a pinch changes the scale
+	 * dozens of times a second and must not queue dozens of pdf.js renders behind it.
+	 *
+	 * Returns false when the scale did not actually change, so callers can skip the redraw.
+	 *
+	 * The floor is 0.25 rather than 0.5 because a 16:9 slide at 50% still does not fit a pane
+	 * with the outline open, and seeing a whole slide at once is the point of zooming out.
+	 */
+	private applyZoom(next: number): boolean {
+		const clamped = clampZoom(next);
+		if (clamped === this.zoom) return false;
 
 		this.zoom = clamped;
 		if (this.doc) {
@@ -340,8 +375,47 @@ export class ReaderView extends TextFileView {
 		}
 
 		this.scroller.style.setProperty("--reader-zoom", String(clamped));
-		this.setStatus(`${Math.round(clamped * 100)}% · = and - to zoom, 0 to reset`);
-		await this.rerenderVisible();
+		this.setStatus(`${Math.round(clamped * 100)}% · pinch or = and - to zoom, 0 to reset`);
+		return true;
+	}
+
+	/**
+	 * Pinch to zoom, and ctrl or cmd with the wheel, the way a browser does it.
+	 *
+	 * A trackpad pinch does not arrive as a touch gesture in Chromium. It arrives as a `wheel`
+	 * event with `ctrlKey` set even though no key is held — that synthetic flag is the
+	 * convention every browser uses, and the only thing distinguishing a pinch from an
+	 * ordinary two-finger scroll.
+	 *
+	 * The listener cannot be passive. Without `preventDefault` Chromium applies its own page
+	 * zoom as well, which scales the entire Obsidian window — sidebars, ribbon and all — and
+	 * leaves the document the same size relative to it.
+	 */
+	private watchPinch(): void {
+		let pending: number | undefined;
+
+		this.registerDomEvent(
+			this.scroller,
+			"wheel",
+			(event: WheelEvent) => {
+				if (!event.ctrlKey && !event.metaKey) return;
+				event.preventDefault();
+
+				/*
+				 * Multiplicative, so the gesture feels the same at every scale. A fixed step is
+				 * imperceptible at 400% and a jump at 25%. The exponent keeps a pinch out and
+				 * back in landing where it started.
+				 */
+				if (!this.applyZoom(zoomForPinch(this.zoom, event.deltaY))) return;
+
+				// Rasterising is the expensive part, so it waits for the gesture to settle.
+				window.clearTimeout(pending);
+				pending = window.setTimeout(() => void this.rerenderVisible(), 120);
+			},
+			{ passive: false },
+		);
+
+		this.register(() => window.clearTimeout(pending));
 	}
 
 	/** Redraw the pages currently held, at the new width. */
@@ -436,7 +510,9 @@ export class ReaderView extends TextFileView {
 				 * Decoded as UTF-8 rather than read as text, because `readSource` also reaches
 				 * files outside the vault and returns bytes for every kind.
 				 */
-				const web = WebSurface.open(text, this.contentEl.doc);
+				const web = WebSurface.open(text, this.contentEl.doc, {
+					loadImages: this.deps.articleImages?.() ?? false,
+				});
 				if (token !== this.loadToken) return;
 
 				this.web = web;
@@ -627,6 +703,26 @@ export class ReaderView extends TextFileView {
 		this.buildOutlineFrom(await surface.outline().catch(() => []));
 	}
 
+	/**
+	 * Show or hide the table of contents, and remember which.
+	 *
+	 * Returns false when there is nothing to show, so a command can stay out of the palette
+	 * for a document with no contents rather than offering to fold an empty panel.
+	 */
+	toggleOutline(): boolean {
+		if (this.outline.length === 0) return false;
+
+		const visible = this.outlineEl.hasClass("is-hidden");
+		this.outlineEl.toggleClass("is-hidden", !visible);
+		this.deps.onOutlineToggle?.(visible);
+		return true;
+	}
+
+	/** Whether this document has a table of contents at all. */
+	get hasOutline(): boolean {
+		return this.outline.length > 0;
+	}
+
 	/** Render a table of contents, whatever produced it. */
 	private buildOutlineFrom(entries: OutlineEntry[]): void {
 		this.outline = entries;
@@ -637,6 +733,9 @@ export class ReaderView extends TextFileView {
 			return;
 		}
 		this.outlineEl.removeClass("is-empty");
+
+		// A fold is a statement about how you read, so it carries to the next document.
+		this.outlineEl.toggleClass("is-hidden", this.deps.outlineVisible?.() === false);
 
 		for (const entry of entries) {
 			const item = this.outlineEl.createDiv({ cls: "reader-outline-item", text: entry.title });
@@ -651,8 +750,21 @@ export class ReaderView extends TextFileView {
 	}
 
 	/** Scroll a page into view, and remember it. */
+	/**
+	 * How many surfaces this document has, whatever kind it is.
+	 *
+	 * `this.surface` is the PDF surface and only ever that, so reaching for its `pageCount`
+	 * answered 1 for an EPUB and 1 for a saved article. Everything downstream then clamped to
+	 * the first page — and, worse, the render guard read the same field and returned before
+	 * the page window was ever updated, so a book or an article opened to a blank pane with a
+	 * correct status line under it. Every kind is asked here instead.
+	 */
+	private get pageTotal(): number {
+		return this.surface?.pageCount ?? this.epub?.count ?? this.web?.count ?? this.video?.count ?? 1;
+	}
+
 	private goToPage(pageNumber: number, behavior: ScrollBehavior = "smooth"): void {
-		const page = this.pages.get(Math.min(this.surface?.pageCount ?? 1, Math.max(1, pageNumber)));
+		const page = this.pages.get(Math.min(this.pageTotal, Math.max(1, pageNumber)));
 		if (!page) return;
 
 		page.root.scrollIntoView({ behavior, block: "start" });
@@ -674,8 +786,7 @@ export class ReaderView extends TextFileView {
 
 	private async goTo(pageNumber: number): Promise<void> {
 		const window = this.window;
-		const surface = this.surface;
-		if (!window || !surface || !this.doc) return;
+		if (!window || !this.doc) return;
 
 		const change = window.update(pageNumber);
 		if (change.render.length === 0 && change.release.length === 0) return;
@@ -885,11 +996,9 @@ export class ReaderView extends TextFileView {
 				break;
 			case "o":
 				event.preventDefault();
-				if (this.outline.length === 0) {
+				if (!this.toggleOutline()) {
 					new Notice("Reader: this document has no table of contents.");
-					break;
 				}
-				this.outlineEl.toggleClass("is-hidden", !this.outlineEl.hasClass("is-hidden"));
 				break;
 			case "=":
 			case "+":
@@ -1434,6 +1543,25 @@ export class ReaderView extends TextFileView {
 			if (controls.rate.value !== String(state.rate)) controls.rate.value = String(state.rate);
 		}
 
+		/*
+		 * Remember where the player got to.
+		 *
+		 * The shelf shows a video's progress as a clock, and the paragraph index cannot supply
+		 * one: paragraphs are cut on a 30-second grid, so it moves in 30-second steps and
+		 * disagrees with the bar next to it. `requestSave` is already debounced, and this runs
+		 * on every player tick, so the write is not per-frame.
+		 */
+		if (this.doc && this.video) {
+			const time = Math.max(0, Math.round(state.time));
+			const duration = state.duration > 0 ? Math.round(state.duration) : undefined;
+
+			if (this.doc.view.time !== time || this.doc.view.duration !== duration) {
+				this.doc.view.time = time;
+				if (duration !== undefined) this.doc.view.duration = duration;
+				this.requestSave();
+			}
+		}
+
 		if (this.paraStarts.length === 0) return;
 
 		const index = paragraphAt(this.paraStarts, state.time);
@@ -1716,7 +1844,10 @@ export class ReaderView extends TextFileView {
 			// Page order, not capture order: you clip a figure on page 12 and then go back for
 			// the definition on page 3, and the note should still read straight through.
 			const position = await appendClip(this.app, doc.notePath, clip, {
-				sections: this.sectionsFor(index),
+				// Off, the clip carries no heading — the document's outline is already a panel
+				// two inches to the left, and on a deck every slide is its own section.
+				sections: this.deps.sectionHeadings?.() === false ? [] : this.sectionsFor(index),
+				quoteStyle: this.deps.quoteStyle?.() ?? "blockquote",
 				positionAt: (blockId) => {
 					const parents = new Set((doc.parents ?? []).map((id) => id.toLowerCase()));
 					for (const [id, locator] of Object.entries(doc.clips)) {

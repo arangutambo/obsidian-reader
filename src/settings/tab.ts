@@ -19,6 +19,7 @@ import {
 } from "obsidian";
 
 import { LOG_LEVELS } from "../core/log";
+import type { SourceKind } from "../reader/document";
 import type ReaderPlugin from "../main";
 import {
 	FEATURE_LABELS,
@@ -37,6 +38,9 @@ const TRIMMED = new Set([
 	"progressFile",
 	"libraryPath",
 ]);
+
+/** The document kinds a template rule may name. */
+const KINDS: readonly SourceKind[] = ["pdf", "epub", "video", "html"];
 
 export class ReaderSettingTab extends PluginSettingTab {
 	constructor(
@@ -82,6 +86,7 @@ export class ReaderSettingTab extends PluginSettingTab {
 		return [
 			this.folders(),
 			this.library(),
+			this.templates(),
 			this.colours(),
 			this.importing(),
 			this.removing(),
@@ -210,6 +215,49 @@ export class ReaderSettingTab extends PluginSettingTab {
 					aliases: ["originals", "external", "symlink"],
 					control: { type: "text", key: "libraryPath", placeholder: "/Users/you/Library" },
 				},
+				{
+					name: "Write the document's section as a heading",
+					desc:
+						"On, a clip is filed under a heading naming the chapter or section it came from, " +
+						"which groups a long PDF usefully. Off, clips are a plain list — which is what you " +
+						"want for a slide deck, where every slide is its own section and you would get one " +
+						"heading per clip.",
+					aliases: ["heading", "section", "slide", "chapter", "outline"],
+					control: { type: "toggle", key: "sectionHeadings" },
+				},
+				{
+					name: "How a quote is written",
+					desc:
+						"Blockquote prefixes each line with \"> \", so the source's words stay visually " +
+						"separate from yours. Plain writes the words and nothing else — fewer marks to " +
+						"read around when you annotate underneath.",
+					aliases: ["quote", "blockquote", "format", "style", "bullet"],
+					control: {
+						type: "dropdown",
+						key: "quoteStyle",
+						options: { blockquote: "Blockquote (> the passage)", plain: "Plain text" },
+					},
+				},
+				{
+					name: "Show pictures in saved articles",
+					desc:
+						"A saved article's images live on the publisher's servers, not in your vault, so " +
+						"drawing them tells that server your IP address and when you opened the page. Off, " +
+						"each one is a placeholder naming its host and a single click loads them all for " +
+						"that document. On, they appear on their own.",
+					aliases: ["images", "pictures", "figures", "remote", "privacy", "placeholder"],
+					control: { type: "toggle", key: "loadArticleImages" },
+				},
+				{
+					name: "Reaching the end files a document as finished",
+					desc:
+						"Off, a document you have read to the end stays where it is and the shelf puts a " +
+						"tick on its row, which files it when you press it. On, it is filed the moment you " +
+						"reach the last page — which is quicker, but moves rows out from under you while " +
+						"you are working through a category. Filing something by hand beats both.",
+					aliases: ["read", "unread", "finished", "auto", "mark", "shelf", "progress"],
+					control: { type: "toggle", key: "autoFileAsFinished" },
+				},
 			],
 		};
 	}
@@ -220,6 +268,137 @@ export class ReaderSettingTab extends PluginSettingTab {
 	 * Rebuilt from the current settings every time the definitions are asked for, so adding or
 	 * removing one is a mutation plus `update()` rather than a hand-rolled redraw.
 	 */
+	/**
+	 * Note templates, chosen by what the document is.
+	 *
+	 * The list is ordered and the first match wins, which is why the rows carry move buttons:
+	 * ordering is the tie-break, and it has to be something the user can see and change rather
+	 * than a score they have to model. A rule with no patterns is the fallback for its kinds,
+	 * so the usual arrangement is a few specific rules above one catch-all each.
+	 */
+	private templates(): SettingDefinitionItem {
+		const rules = this.plugin.settings.templateRules;
+
+		const rows: SettingGroupItem[] = rules.map((rule, index) => ({
+			name: rule.name === "" ? "Untitled rule" : rule.name,
+			searchable: false,
+			/*
+			 * Four labelled fields in a wrapping grid, not four controls on one row.
+			 *
+			 * Obsidian's setting row puts the name on the left and its controls on the right,
+			 * which works for one or two of them. Four text boxes overflowed that column: the
+			 * name collided with the first box and the template path — the longest value of the
+			 * four — was clipped to about a third of itself. So the control area is rebuilt as
+			 * a grid that wraps, and each box gets a permanent label, because a placeholder
+			 * disappears the moment a value is typed and then nothing says what the box is.
+			 */
+			render: (setting) => {
+				setting.setClass("reader-template-rule");
+				setting.controlEl.empty();
+
+				const grid = setting.controlEl.createDiv({ cls: "reader-rule-grid" });
+
+				const field = (
+					label: string,
+					hint: string,
+					value: string,
+					onChange: (value: string) => void,
+				): void => {
+					const cell = grid.createDiv({ cls: "reader-rule-field" });
+					cell.createEl("label", { cls: "reader-rule-label", text: label });
+					const input = cell.createEl("input", { type: "text", placeholder: hint });
+					input.value = value;
+					input.addEventListener("input", () => {
+						onChange(input.value);
+						this.save();
+					});
+				};
+
+				field("Name", "Paper", rule.name, (value) => (rule.name = value));
+
+				field("Applies to", "pdf, epub, video, html", rule.kinds.join(", "), (value) => {
+					rule.kinds = value
+						.split(",")
+						.map((k) => k.trim().toLowerCase())
+						.filter((k): k is SourceKind => KINDS.includes(k as SourceKind));
+				});
+
+				field(
+					"Recognised by",
+					"arxiv.org, lecture — blank matches everything",
+					rule.patterns.join(", "),
+					(value) => {
+						rule.patterns = value.split(",").map((p) => p.trim()).filter((p) => p !== "");
+					},
+				);
+
+				field(
+					"Template file",
+					"Templates/Input/Template Paper.md",
+					rule.template,
+					(value) => (rule.template = value.trim()),
+				);
+
+				const buttons = setting.controlEl.createDiv({ cls: "reader-rule-buttons" });
+
+				const move = buttons.createEl("button", { text: "Move up" });
+				move.disabled = index === 0;
+				move.title = "Earlier rules win";
+				move.addEventListener("click", () => {
+					rules.splice(index - 1, 0, ...rules.splice(index, 1));
+					this.save();
+					this.update();
+				});
+
+				const remove = buttons.createEl("button", { text: "Remove" });
+				remove.addEventListener("click", () => {
+					this.plugin.settings.templateRules = rules.filter((r) => r !== rule);
+					this.save();
+					this.update();
+				});
+			},
+		}));
+
+		if (rules.length === 0) {
+			rows.push({
+				name: "No template rules",
+				desc:
+					"New notes are created empty. Add a rule to have a document arrive already shaped — " +
+					"a video note with its channel and timestamps, a paper with its citation callout — " +
+					"pointing at a template file you keep in the vault and edit like any other note.",
+				searchable: false,
+				render: () => {
+					// The description is the whole content.
+				},
+			});
+		}
+
+		rows.push({
+			name: "Add a rule",
+			aliases: ["template", "scaffold", "note", "youtube", "paper", "subgroup"],
+			render: (setting) => {
+				setting.addButton((button) =>
+					button
+						.setButtonText("Add")
+						.onClick(() => {
+							this.plugin.settings.templateRules.push({
+								id: `rule-${Date.now().toString(36)}`,
+								name: "",
+								kinds: [],
+								patterns: [],
+								template: "",
+								folder: "",
+							});
+							this.save();
+							this.update();
+						}),
+				);
+			},
+		});
+
+		return { type: "group", heading: "Note templates", items: rows };
+	}
+
 	private colours(): SettingDefinitionItem {
 		const colours = this.plugin.settings.highlightColours;
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.14.0
+
+**Notes arrive already shaped.** Settings now take template rules: point a kind of document
+(a PDF, a video, a saved article) or a subgroup (a paper, a lecture deck, a recipe video) at a
+template file in your vault, and the new note starts from it instead of blank. First matching
+rule wins. A template that fails to render never stops the document opening; you get an empty
+note instead.
+
+**Rename from the shelf.** A row is a `.reader`, a note and a source, and renaming now moves all
+three and rewrites the link between them. A source that lives outside the vault, such as your
+Zotero or Calibre library, is never renamed.
+
+**Lecture decks.** Clips now land in the note in page order, including dragged slide regions
+and clips nested under a parent, and selecting a two-line slide title captures both lines
+rather than just the first. Pinching zooms the document, down to a quarter size so a whole slide
+fits beside the outline.
+
+**Settings**
+- *Quote style*: write quotes as blockquotes or as plain text.
+- *File as finished automatically*: off by default, so a row no longer leaves the category you
+  are working through the moment you scroll past the end. The shelf offers a tick instead.
+- *Load article images*: off by default, because a saved article's pictures live on other
+  people's servers. A document can still load them with one click.
+- *Show outline* is remembered between documents.
+
 ## 0.13.0
 
 **Saving a link now works on pages built with JavaScript.** Paste a link to a

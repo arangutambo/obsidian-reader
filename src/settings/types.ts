@@ -1,3 +1,5 @@
+import type { TemplateRule } from "../template/resolve";
+
 import type { LogLevel } from "../core/log";
 
 /** Bump when the shape below changes, and add a migration in `migrate.ts`. */
@@ -143,6 +145,66 @@ export interface ReaderSettings {
 	/** Imports below this confidence are marked `needs-review` rather than trusted. 0–1. */
 	importConfidenceThreshold: number;
 	/**
+	 * Whether reaching the end of a document files it as finished on its own.
+	 *
+	 * Off by default. Landing on the last surface is not the same as being done — a transcript
+	 * ends the moment you scroll past its last paragraph — and a row that leaves the category
+	 * you are working through, without being asked, loses your place in the queue. Off, the
+	 * shelf offers a tick on the row instead and waits. On, it files it for you, as it used to.
+	 *
+	 * Filing something by hand always wins over both.
+	 */
+	autoFileAsFinished: boolean;
+	/**
+	 * Whether a saved article loads its pictures on open.
+	 *
+	 * Off by default, and that default is a privacy decision rather than a performance one: a
+	 * saved article's images all live on someone else's CDN, so drawing them tells that host
+	 * your IP address and the moment you opened the page — which is exactly how a tracking
+	 * pixel works. Off, each picture is a placeholder naming its host and one click loads the
+	 * lot for that document. On, they simply appear, which is the right trade for anyone whose
+	 * saved articles are worth less to them without their figures.
+	 */
+	loadArticleImages: boolean;
+	/**
+	 * Templates for new notes, chosen by what the document is.
+	 *
+	 * Empty by default, which keeps the old behaviour exactly: a new note is created blank.
+	 * A rule points at a template file already in the vault — the user's own, edited as an
+	 * ordinary note — rather than at a string in this settings file, because a template is a
+	 * document and belongs where documents live: in the vault, under sync, editable in place.
+	 *
+	 * First match wins, in list order. See `template/resolve.ts` for why.
+	 */
+	templateRules: TemplateRule[];
+	/**
+	 * Whether the reader shows a document's table of contents beside it.
+	 *
+	 * Remembered rather than reset per document. Folding a panel away is a statement about how
+	 * you want to read, not about the file you happen to have open — having it spring back on
+	 * the next document is the behaviour that makes a fold button feel broken.
+	 */
+	showOutline: boolean;
+	/**
+	 * How a quoted passage is written into the note.
+	 *
+	 * `blockquote` prefixes every line with `> `, which renders as a quote and makes the
+	 * source's words visually distinct from yours. `plain` writes the words and nothing else.
+	 * The distinction the blockquote draws is real, but it is also markup in the middle of a
+	 * bullet you may want to write around, and whether that is worth it is a matter of taste
+	 * rather than correctness — so it is a setting.
+	 */
+	quoteStyle: "blockquote" | "plain";
+	/**
+	 * Whether a clip writes the document's own section as a heading above itself.
+	 *
+	 * It groups a long PDF's clips under the chapter they came from, which is the right shape
+	 * for prose. On a slide deck it is the wrong shape entirely: every slide is its own outline
+	 * entry, so a note of twenty clips becomes twenty headings with one bullet under each, and
+	 * the heading repeats what the clip already shows.
+	 */
+	sectionHeadings: boolean;
+	/**
 	 * Whether removing a document from the library also trashes its file and its note.
 	 *
 	 * Off by default, because the three files behind one row are not equally replaceable and
@@ -180,6 +242,12 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
 	progressFile: "Sources/.reader-progress.json",
 	highlightColours: [],
 	importConfidenceThreshold: 0.6,
+	autoFileAsFinished: false,
+	loadArticleImages: false,
+	templateRules: [],
+	showOutline: true,
+	quoteStyle: "blockquote",
+	sectionHeadings: true,
 	deleteEverything: false,
 	logLevel: "warn",
 };

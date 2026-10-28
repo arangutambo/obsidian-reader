@@ -15,12 +15,33 @@ export const READER_DOCUMENT_VERSION = 1;
 
 export type SourceKind = "pdf" | "epub" | "video" | "html";
 
+/**
+ * Where a document is filed on the shelf.
+ *
+ * Normally nobody writes this: the shelf works it out from how far through you are and how
+ * much you have clipped, which is one fewer thing that can disagree with reality. It is
+ * recorded only when you file something by hand — and then it wins, because a shelf that
+ * quietly re-files what you filed is worse than one that never files anything.
+ */
+export type ReadingMark = "unread" | "reading" | "finished";
+
+const READING_MARKS: readonly ReadingMark[] = ["unread", "reading", "finished"];
+
 export interface ReaderView {
 	/** Page number, spine index, or 0 for a continuous surface. */
 	surface: number;
 	zoom: number;
 	/** Fraction of the current surface scrolled past, 0–1. */
 	scroll: number;
+	/**
+	 * Seconds into a video, and how many it runs for.
+	 *
+	 * Only videos set these. A transcript's paragraph index is a poor stand-in for where you
+	 * are in a talk — paragraphs are cut on a 30-second grid, so "p12 of 90" is both wrong and
+	 * unreadable next to "6:04 of 45:12". The shelf shows the clock when it has one.
+	 */
+	time?: number;
+	duration?: number;
 }
 
 export interface ReaderDocument {
@@ -45,6 +66,8 @@ export interface ReaderDocument {
 	 * of it beyond the indentation itself.
 	 */
 	parents?: string[];
+	/** Set by hand, and only by hand. Absent means "let the shelf decide". */
+	state?: ReadingMark;
 	view: ReaderView;
 }
 
@@ -80,6 +103,24 @@ const SURFACE_KINDS: readonly SurfaceKind[] = [
 ];
 
 const SOURCE_KINDS: readonly SourceKind[] = ["pdf", "epub", "video", "html"];
+
+/**
+ * The playback position, when the file records one.
+ *
+ * Left off entirely rather than defaulted to zero, so a PDF's `view` block does not grow two
+ * fields that mean nothing for it and show up in every diff.
+ */
+function positionOf(view: Record<string, unknown>): { time?: number; duration?: number } {
+	const out: { time?: number; duration?: number } = {};
+
+	const time = asFiniteNumber(view.time, -1);
+	if (time >= 0) out.time = Math.max(0, Math.round(time));
+
+	const duration = asFiniteNumber(view.duration, -1);
+	if (duration > 0) out.duration = Math.round(duration);
+
+	return out;
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -179,6 +220,14 @@ export function parseDocument(raw: string): ParseResult {
 
 	const view = isObject(data.view) ? data.view : {};
 
+	/*
+	 * An unrecognised mark is dropped rather than kept, so a typo in a hand-edited file falls
+	 * back to the inferred state instead of pinning the row into a category that does not exist.
+	 */
+	const state = READING_MARKS.includes(data.state as ReadingMark)
+		? (data.state as ReadingMark)
+		: undefined;
+
 	return {
 		document: {
 			...data,
@@ -187,10 +236,12 @@ export function parseDocument(raw: string): ParseResult {
 			notePath: typeof data.notePath === "string" ? data.notePath : "",
 			clips,
 			parents,
+			state,
 			view: {
 				surface: Math.max(1, Math.round(asFiniteNumber(view.surface, 1))),
 				zoom: Math.min(8, Math.max(0.1, asFiniteNumber(view.zoom, 1))),
 				scroll: Math.min(1, Math.max(0, asFiniteNumber(view.scroll, 0))),
+				...positionOf(view),
 			},
 		},
 		warnings,

@@ -45,6 +45,13 @@ export interface BulletOptions {
 	 * contents. Any the note lacks are added as headings before the clip is placed.
 	 */
 	sections?: readonly Section[];
+	/**
+	 * Whether a quote is written as a blockquote or as plain words.
+	 *
+	 * Blockquote by default, because it keeps the source's words visually separate from yours.
+	 * Plain for anyone who would rather not have markup inside a bullet they write around.
+	 */
+	quoteStyle?: "blockquote" | "plain";
 }
 
 /**
@@ -103,10 +110,18 @@ export function renderBullet(clip: Clip, options: BulletOptions = {}): string {
 	 * The block id goes on the last line, which is where Obsidian looks for it.
 	 */
 	const lines = (clip.text ?? "").split("\n").map((line) => line.trimEnd()).filter((l) => l !== "");
-	if (lines.length === 0) return `${pad}- > ^${id}\n${writing}${placeholder}`;
+	if (lines.length === 0) return `${pad}- ^${id}\n${writing}${placeholder}`;
 
+	/*
+	 * A multi-line quote stays one list item either way.
+	 *
+	 * With `> `, continuation lines are re-prefixed so the whole thing is one blockquote.
+	 * Without it they are indented under the first, which is what keeps them part of the same
+	 * bullet rather than becoming siblings of it.
+	 */
+	const mark = (options.quoteStyle ?? "blockquote") === "plain" ? "" : "> ";
 	const quoted = lines.map((line, i) =>
-		i === 0 ? `${pad}- ${stampLink}> ${line}` : `${pad}${INDENT}> ${line}`,
+		i === 0 ? `${pad}- ${stampLink}${mark}${line}` : `${pad}${INDENT}${mark}${line}`,
 	);
 	quoted[quoted.length - 1] += ` ^${id}`;
 
@@ -275,6 +290,68 @@ function startOfBullet(lines: readonly string[], at: number): number {
  * indented under a bullet travels with it and a hand-edit cannot be clobbered. The plugin
  * gains the ability to write *between* existing bullets and nothing more.
  */
+/**
+ * A writing line nobody ever wrote on: indentation, a dash, and nothing else.
+ *
+ * Deliberately anchored to a leading tab, so it can only ever match a line this module put
+ * there. A top-level `- ` the user typed themselves and has not filled in yet is theirs.
+ */
+const UNUSED_WRITING_LINE = /^\t+-[ \t]*$/;
+
+/**
+ * Drop the writing lines that were never used.
+ *
+ * The indented line under a clip exists so the cursor lands somewhere useful the moment you
+ * capture something. That is worth having for the clip you just took and worth nothing for the
+ * thirty before it — a note of clips you did not annotate becomes a list where every second
+ * line is an empty bullet, which is what the outline panel and every reader of the note has to
+ * wade through.
+ *
+ * So they are swept on the way in: each new clip clears the abandoned ones and brings its own.
+ */
+export function dropUnusedWritingLines(body: string): string {
+	if (body === "") return body;
+	return body
+		.split("\n")
+		.filter((line) => !UNUSED_WRITING_LINE.test(line))
+		.join("\n");
+}
+
+/**
+ * A depth the note can actually carry at this point.
+ *
+ * Markdown reads an indented line with nothing to nest into as an **indented code block** —
+ * one tab is that syntax. `depthFor` answers "does a parent precede this clip", which is a
+ * question about the document; it is not a question about the line above. A clip that inherits
+ * depth 1 from a parent earlier in the note but lands directly beneath a freshly written
+ * section heading therefore stops being a list item at all: it renders as a grey monospace box
+ * and an image embed inside it never loads. Outdenting it by hand was the only way to see the
+ * picture, which is how this was reported.
+ *
+ * So an inherited depth is honoured only when something directly above can carry it.
+ */
+function depthTheNoteCanCarry(lines: readonly string[], at: number, depth: number): number {
+	if (depth <= 0) return 0;
+
+	for (let i = Math.min(at, lines.length) - 1; i >= 0; i--) {
+		const line = lines[i];
+		if (line.trim() === "") continue;
+
+		// A list item: nest one level inside it, but never deeper than asked.
+		const bullet = /^(\t*)[-*+] /.exec(line);
+		if (bullet) return Math.min(depth, bullet[1].length + 1);
+
+		// An indented continuation of the bullet above — a multi-line quote's later lines.
+		// Keep walking back to the bullet that owns them.
+		if (/^\t+\S/.test(line)) continue;
+
+		// A heading, or prose. There is no list here to nest into.
+		return 0;
+	}
+
+	return 0;
+}
+
 export function insertBulletInPageOrder(
 	body: string,
 	clip: Clip,
@@ -288,6 +365,15 @@ export function insertBulletInPageOrder(
 	 * rather than above it. Headings are a fact about the document; parents are a judgement
 	 * you make. They compose.
 	 */
+	/*
+	 * Sweep the abandoned writing lines first, before any line number is worked out.
+	 *
+	 * It has to happen here rather than after insertion: `insertionLineFor`, `depthFor` and
+	 * the returned cursor line are all indices into these lines, and removing lines afterwards
+	 * would put the cursor on the wrong one.
+	 */
+	body = dropUnusedWritingLines(body);
+
 	// An empty note splits to a single empty line, which would open the note with a blank one.
 	const existing = body === "" ? [] : body.split("\n");
 
@@ -300,12 +386,17 @@ export function insertBulletInPageOrder(
 	body = lines.join("\n");
 
 	// Depth comes from the note's own contents: the last parent before this point owns it.
-	const depth = depthFor(position, clip.isParent === true, lines, positionAt);
+	const wanted = depthFor(position, clip.isParent === true, lines, positionAt);
+
+	/*
+	 * Where it lands has to be known before it is rendered, because the lines directly above
+	 * decide whether the inherited depth is a nesting or an accidental code block.
+	 */
+	const at = body.trim() === "" ? lines.length : insertionLineFor(lines, position, positionAt);
+	const depth = depthTheNoteCanCarry(lines, at, wanted);
 	const bullet = renderBullet(clip, { ...options, depth });
 
 	if (body.trim() === "") return { body: `${bullet}\n`, line: 1 };
-
-	const at = insertionLineFor(lines, position, positionAt);
 
 	if (at >= lines.length) {
 		// `depth` must travel with the options, or appending re-renders the bullet at the top

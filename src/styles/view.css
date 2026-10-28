@@ -550,6 +550,38 @@
 	background-color: var(--interactive-accent);
 }
 
+/*
+ * The tick that files a finished document.
+ *
+ * Only drawn on a row the shelf believes you have read to the end, and only while it is not
+ * already filed — so it is an offer that disappears once taken rather than a permanent
+ * control. Sized to the 44px touch target the rest of the shelf uses.
+ */
+.reader-library-finish {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	min-height: 32px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	color: var(--text-muted);
+	cursor: pointer;
+	line-height: 0;
+}
+
+.reader-library-finish:hover {
+	border-color: var(--text-success);
+	color: var(--text-success);
+	background-color: var(--background-modifier-hover);
+}
+
+.reader-library-finish:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
 .reader-library-empty {
 	padding: var(--size-4-4) var(--size-2-3);
 	color: var(--text-muted);
@@ -579,6 +611,22 @@
 	padding: var(--size-4-6) var(--size-4-8);
 	line-height: var(--line-height-normal);
 	user-select: text;
+}
+
+/*
+ * A section has no text layer, and must not be covered by one.
+ *
+ * The text layer is a PDF device: invisible, positioned spans laid over a canvas so a picture
+ * of a page can be selected. It is `position: absolute; inset: 0`, so on a section — which
+ * renders real text into the DOM — it became a transparent sheet across the whole article,
+ * 6,388px of it on a 2,900-word interview. Every hit test landed on the sheet instead of the
+ * content: image placeholders could not be clicked, so pictures never loaded, and no text
+ * could be selected, which is the one gesture the reader exists for.
+ *
+ * Hidden rather than made click-through, because for a section it holds nothing at all.
+ */
+.reader-page.is-section .reader-page-text {
+	display: none;
 }
 
 .reader-page.is-section .reader-page-canvas {
@@ -949,4 +997,58 @@
 .reader-transcript-para.is-current .reader-transcript-time {
 	color: var(--interactive-accent);
 	font-weight: var(--font-medium);
+}
+
+/*
+ * A template rule's editor.
+ *
+ * Obsidian's setting row is name-on-the-left, controls-on-the-right, which fits one or two
+ * controls. A rule has four fields and two buttons, so the row becomes a column and the fields
+ * a grid that wraps — otherwise the name collides with the first box and the template path,
+ * the longest of the four, gets clipped.
+ */
+.reader-template-rule {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: var(--size-2-3);
+}
+
+.reader-template-rule .setting-item-control {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: var(--size-2-3);
+	width: 100%;
+	justify-content: flex-start;
+}
+
+.reader-rule-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: var(--size-2-3);
+	width: 100%;
+}
+
+.reader-rule-field {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.reader-rule-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.reader-rule-field input {
+	width: 100%;
+	min-width: 0;
+}
+
+.reader-rule-buttons {
+	display: flex;
+	gap: var(--size-2-2);
+	justify-content: flex-end;
 }

@@ -49,6 +49,14 @@ async function ensureFolder(app: App, folder: string): Promise<void> {
 }
 
 /**
+ * Produces a new note's opening body, given what is known about the document.
+ *
+ * A function rather than a string so the caller owns rule matching, template reading and
+ * rendering — none of which belong in the module that hands out file names.
+ */
+export type NoteScaffold = (target: OpenTarget & { notePath: string }) => Promise<string>;
+
+/**
  * The `.reader` and `.md` pair for a document, creating them if they do not exist.
  *
  * Re-opening the same document must return the *same* pair rather than making a second one,
@@ -60,6 +68,7 @@ export async function ensurePair(
 	app: App,
 	target: OpenTarget,
 	sourcesFolder: string,
+	scaffold?: NoteScaffold,
 ): Promise<CreatedPair> {
 	await ensureFolder(app, sourcesFolder);
 
@@ -110,10 +119,26 @@ export async function ensurePair(
 		const document = createDocument(target.path, target.kind, notePath);
 		await app.vault.create(readerPath, serialise(document));
 
-		// The note is created empty. It gains a bullet the first time you clip, and stays a
-		// perfectly ordinary markdown file that Reader only ever appends to.
+		/*
+		 * The note starts as whatever its template says it should be.
+		 *
+		 * Empty when nothing claims it, which was the only behaviour until now — and the thing
+		 * that made every import land looking the same. A paper and a cooking video are not
+		 * the same kind of note, and the note is what is kept after the source is thrown away,
+		 * so this is the moment it has to arrive already shaped.
+		 *
+		 * A template that fails to render must not stop the document opening: the pair is what
+		 * makes the file readable at all, and an empty note is a far better outcome than no
+		 * note and an error.
+		 */
 		if (!app.vault.getAbstractFileByPath(notePath)) {
-			await app.vault.create(notePath, "");
+			let body = "";
+			try {
+				body = (await scaffold?.({ ...target, notePath })) ?? "";
+			} catch (error) {
+				console.error("[reader] the note template did not render", error);
+			}
+			await app.vault.create(notePath, body);
 		}
 
 		return { readerPath, notePath, created: true };

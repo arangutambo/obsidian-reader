@@ -637,3 +637,40 @@ describe("video timestamps", () => {
 		expect(renderBullet(videoClip())).toContain("^hl-01k9");
 	});
 });
+
+describe("quote style", () => {
+	const quote = (text: string, style?: "blockquote" | "plain") =>
+		renderBullet(
+			{
+				id: "01M1",
+				kind: "quote",
+				text,
+				documentId: "d.reader",
+				locator: { surface: { kind: "pdf-page", index: 1 } },
+			} as never,
+			{ quoteStyle: style },
+		);
+
+	it("prefixes every line with a blockquote mark by default", () => {
+		const out = quote("Single Cell Transcriptomics\nFundamentals");
+
+		expect(out.split("\n")[0]).toBe("- > Single Cell Transcriptomics");
+		expect(out.split("\n")[1]).toBe("\t> Fundamentals ^hl-01m1");
+	});
+
+	it("writes the words and nothing else when asked for plain", () => {
+		const out = quote("Single Cell Transcriptomics\nFundamentals", "plain");
+
+		expect(out).not.toContain(">");
+		expect(out.split("\n")[0]).toBe("- Single Cell Transcriptomics");
+		expect(out.split("\n")[1]).toBe("\tFundamentals ^hl-01m1");
+	});
+
+	it("keeps a multi-line quote inside one list item either way", () => {
+		// A continuation line that is not indented becomes a sibling bullet instead.
+		for (const style of ["blockquote", "plain"] as const) {
+			const lines = quote("one\ntwo", style).split("\n");
+			expect(lines[1].startsWith("\t")).toBe(true);
+		}
+	});
+});

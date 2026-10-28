@@ -14,6 +14,8 @@
  */
 
 import { LOG_LEVELS, type LogLevel } from "../core/log";
+import type { SourceKind } from "../reader/document";
+import type { TemplateRule } from "../template/resolve";
 import {
 	DEFAULT_SETTINGS,
 	SETTINGS_SCHEMA_VERSION,
@@ -94,6 +96,58 @@ function coerceFeatures(value: unknown, notes: string[]): FeatureFlags {
 	}
 	return out;
 }
+
+/**
+ * Template rules, kept only when they are usable.
+ *
+ * A rule with no id cannot be referred to by a document that was filed under it, and a
+ * duplicate id makes "which rule did I choose" ambiguous — so both are dropped rather than
+ * repaired into something the user did not write. An unknown kind is dropped from the list
+ * instead of failing the whole rule: a rule that covers three kinds and one typo is still
+ * a rule the user meant.
+ */
+function coerceTemplateRules(value: unknown, notes: string[]): TemplateRule[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) {
+		notes.push("`templateRules` was not an array; reset to empty.");
+		return [];
+	}
+
+	const out: TemplateRule[] = [];
+	const seen = new Set<string>();
+	let dropped = 0;
+
+	for (const entry of value) {
+		if (!isPlainObject(entry) || typeof entry.id !== "string" || entry.id === "") {
+			dropped++;
+			continue;
+		}
+		if (seen.has(entry.id)) {
+			dropped++;
+			continue;
+		}
+		seen.add(entry.id);
+
+		out.push({
+			id: entry.id,
+			name: asString(entry.name, entry.id),
+			kinds: Array.isArray(entry.kinds)
+				? entry.kinds.filter((k): k is SourceKind => SOURCE_KINDS.includes(k as SourceKind))
+				: [],
+			patterns: Array.isArray(entry.patterns)
+				? entry.patterns.filter((p): p is string => typeof p === "string")
+				: [],
+			template: asString(entry.template, ""),
+			folder: asString(entry.folder, ""),
+		});
+	}
+
+	if (dropped > 0) notes.push(`Dropped ${dropped} template rule(s) with a missing or duplicate id.`);
+	return out;
+}
+
+/** The document kinds a rule may name. Mirrors `SourceKind` in `reader/document.ts`. */
+const SOURCE_KINDS: readonly SourceKind[] = ["pdf", "epub", "video", "html"];
 
 function coerceColours(value: unknown, notes: string[]): HighlightColour[] {
 	if (value === undefined) return [];
@@ -210,6 +264,12 @@ export function migrateSettings(
 			0,
 			1,
 		),
+		autoFileAsFinished: asBoolean(data.autoFileAsFinished, DEFAULT_SETTINGS.autoFileAsFinished),
+		loadArticleImages: asBoolean(data.loadArticleImages, DEFAULT_SETTINGS.loadArticleImages),
+		templateRules: coerceTemplateRules(data.templateRules, notes),
+		showOutline: asBoolean(data.showOutline, DEFAULT_SETTINGS.showOutline),
+		quoteStyle: data.quoteStyle === "plain" ? "plain" : DEFAULT_SETTINGS.quoteStyle,
+		sectionHeadings: asBoolean(data.sectionHeadings, DEFAULT_SETTINGS.sectionHeadings),
 		deleteEverything: asBoolean(data.deleteEverything, DEFAULT_SETTINGS.deleteEverything),
 		logLevel: asLogLevel(data.logLevel, DEFAULT_SETTINGS.logLevel),
 	};

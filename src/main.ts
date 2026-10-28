@@ -6,6 +6,7 @@ import { findExcalidraw } from "./excalidraw/handoff";
 import { DocumentLinks } from "./library/links";
 import { LIBRARY_VIEW_TYPE, LibraryView, type AddedToLibrary } from "./library/view";
 import { isReadable, kindOf } from "./reader/open";
+import type { ReadingMark, SourceKind } from "./reader/document";
 import { READER_VIEW_TYPE, ReaderView } from "./reader/view";
 import { readerSkin } from "./render/reader-skin";
 import { collectQueue, ensureQueueBase } from "./review/queue";
@@ -149,6 +150,17 @@ export default class ReaderPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "toggle-reader-outline",
+			name: "Show or hide the contents panel",
+			checkCallback: (checking) => {
+				const view = this.app.workspace.getActiveViewOfType(ReaderView);
+				if (!view?.hasOutline) return false;
+				if (!checking) view.toggleOutline();
+				return true;
+			},
+		});
+
+		this.addCommand({
 			id: "delete-document-and-note",
 			name: "Delete this document, its note and its file",
 			checkCallback: (checking) => {
@@ -192,6 +204,14 @@ export default class ReaderPlugin extends Plugin {
 					// A rendered page is 10–15 MB of canvas. Mobile gets the floor, where memory
 					// is the binding limit and a 315-page workbook is otherwise a dead tab.
 					pageBudget: Platform.isMobile ? 3 : 5,
+					articleImages: () => this.settings.loadArticleImages,
+					quoteStyle: () => this.settings.quoteStyle,
+					sectionHeadings: () => this.settings.sectionHeadings,
+					outlineVisible: () => this.settings.showOutline,
+					onOutlineToggle: (visible) => {
+						this.settings.showOutline = visible;
+						void this.saveSettings();
+					},
 					onPageCount: (path, pages) => {
 						this.pageCounts.set(path, pages);
 						// One entry, not a rescan — see LibraryView.setPageCount.
@@ -210,6 +230,9 @@ export default class ReaderPlugin extends Plugin {
 					pageCounts: this.pageCounts,
 					onOpen: (path) => void this.openReaderFile(path),
 					onAdd: (files) => this.addDroppedFiles(files),
+					autoFileAsFinished: () => this.settings.autoFileAsFinished,
+					onMark: (path, state) => this.markDocument(path, state),
+					onRename: (document, title) => this.renameDocument(document, title),
 				}),
 		);
 
@@ -415,6 +438,108 @@ export default class ReaderPlugin extends Plugin {
 		for (const leaf of this.app.workspace.getLeavesOfType(LIBRARY_VIEW_TYPE)) {
 			await (leaf.view as LibraryView).refresh();
 		}
+	}
+
+	/**
+	 * File a document by hand, or hand it back to the shelf to decide.
+	 *
+	 * Written into the `.reader` rather than the note's frontmatter, because it is shelving
+	 * rather than content: the note is what survives when the source is thrown away, and it
+	 * should not carry a field about a queue it has left.
+	 */
+	private async markDocument(path: string, state: ReadingMark | undefined): Promise<void> {
+		const file = this.app.vault.getFileByPath(path);
+		if (!file) return;
+
+		const { parseDocument, serialise } = await import("./reader/document");
+
+		try {
+			const { document } = parseDocument(await this.app.vault.read(file));
+			const next = { ...document };
+			if (state === undefined) delete next.state;
+			else next.state = state;
+
+			await this.app.vault.modify(file, serialise(next));
+		} catch (error) {
+			this.log.warn(`Could not file ${path}: ${String(error)}`);
+			new Notice("Reader: that document's file could not be updated.");
+		}
+	}
+
+	/**
+	 * Rename a document: its sidecar, its note and its source together.
+	 *
+	 * The order is the whole trick, and getting it wrong is what broke the first version.
+	 *
+	 * A document open in the reader is a `TextFileView` holding the parsed sidecar in memory.
+	 * Rewriting that file underneath it does not update the view, and the view's own debounced
+	 * `requestSave` then writes its stale copy back — so the files end up correctly renamed
+	 * beside a sidecar still naming the old two, and the reader reports a source that "may have
+	 * been moved, renamed or deleted". Which it had been, by us.
+	 *
+	 * So the tab is closed first and reopened at the end. Nothing else holds the document, and
+	 * the sidecar is rewritten only once the files it names have actually landed.
+	 */
+	private async renameDocument(
+		document: { readerPath: string; notePath: string; sourcePath: string },
+		newTitle: string,
+	): Promise<void> {
+		const { isNoop, movesIn, planRename } = await import("./library/rename");
+		const plan = planRename({ ...document, newTitle });
+		if (isNoop(plan)) return;
+
+		// Nothing is moved onto something already there; the first collision stops the rename
+		// before a single file has been touched.
+		for (const move of movesIn(plan)) {
+			if (this.app.vault.getAbstractFileByPath(move.to)) {
+				new Notice(`Reader: ${move.to} already exists.`);
+				return;
+			}
+		}
+
+		const open = this.app.workspace
+			.getLeavesOfType(READER_VIEW_TYPE)
+			.filter((leaf) => (leaf.view as { file?: TFile }).file?.path === plan.reader.from);
+		const wasOpen = open.length > 0;
+		for (const leaf of open) leaf.detach();
+
+		try {
+			// The source and the note first, so the sidecar is rewritten to name files that
+			// already exist rather than ones that are about to.
+			for (const move of [plan.source, plan.note]) {
+				if (!move || move.from === move.to) continue;
+				const file = this.app.vault.getAbstractFileByPath(move.from);
+				if (file) await this.app.fileManager.renameFile(file, move.to);
+			}
+
+			const readerFile = this.app.vault.getFileByPath(plan.reader.from);
+			if (readerFile) {
+				const { parseDocument, serialise } = await import("./reader/document");
+				const { document: doc } = parseDocument(await this.app.vault.read(readerFile));
+
+				await this.app.vault.modify(
+					readerFile,
+					serialise({
+						...doc,
+						notePath: plan.note?.to ?? doc.notePath,
+						source: { ...doc.source, path: plan.source?.to ?? doc.source.path },
+					}),
+				);
+
+				if (plan.reader.from !== plan.reader.to) {
+					await this.app.fileManager.renameFile(readerFile, plan.reader.to);
+				}
+			}
+
+			if (plan.skipped.length > 0) {
+				new Notice(`Renamed. Left ${plan.skipped.join(" and ")} alone.`);
+			}
+		} catch (error) {
+			this.log.error(`could not rename ${plan.reader.from}`, error);
+			new Notice("Reader: that document could not be renamed.");
+		}
+
+		if (wasOpen) await this.openReaderFile(plan.reader.to);
 	}
 
 	/** Open a `.reader` from the shelf, reusing a tab already showing it. */
@@ -687,7 +812,7 @@ export default class ReaderPlugin extends Plugin {
 				// The name it actually landed under, which is not the dropped one when a
 				// document of that name was already here.
 				const basename = (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
-				const pair = await ensurePair(this.app, { path, basename, kind }, this.settings.sourcesFolder);
+				const pair = await ensurePair(this.app, { path, basename, kind }, this.settings.sourcesFolder, (t) => this.scaffoldNote(t));
 				added.push(pair.readerPath);
 			} catch (error) {
 				this.log.error(`could not add ${file.name}`, error);
@@ -696,6 +821,73 @@ export default class ReaderPlugin extends Plugin {
 		}
 
 		return { added, rejected };
+	}
+
+	/**
+	 * The opening body for a new note, from whichever template rule claims the document.
+	 *
+	 * Returns "" when no rule does, which is exactly what a new note used to always be — so
+	 * a vault with no rules configured behaves as it always has.
+	 *
+	 * The URL matters more than it looks: it is the only thing that distinguishes a YouTube
+	 * video from a podcast from a newsletter, all three of which arrive as `.html`. Saved
+	 * pages carry it in a `reader-source` comment, so it is read back off the file itself
+	 * rather than guessed from the name.
+	 */
+	private async scaffoldNote(target: {
+		path: string;
+		basename: string;
+		kind: SourceKind;
+		notePath: string;
+	}): Promise<string> {
+		if (this.settings.templateRules.length === 0) return "";
+
+		const [{ ruleFor }, { documentVariables }, { render }] = await Promise.all([
+			import("./template/resolve"),
+			import("./template/document"),
+			import("./template/engine"),
+		]);
+
+		const url = await this.sourceUrlOf(target.path, target.kind);
+		const fileName = target.path.split("/").pop() ?? target.path;
+
+		const rule = ruleFor(this.settings.templateRules, { kind: target.kind, url, fileName });
+		if (!rule || rule.template.trim() === "") return "";
+
+		const template = this.app.vault.getFileByPath(rule.template.trim());
+		if (!template) {
+			new Notice(`Reader: the template ${rule.template} is not in the vault.`);
+			this.log.warn(`template rule "${rule.name}" points at a missing file: ${rule.template}`);
+			return "";
+		}
+
+		return render(
+			await this.app.vault.read(template),
+			documentVariables({
+				title: target.basename,
+				kind: target.kind,
+				sourcePath: target.path,
+				notePath: target.notePath,
+				url,
+				group: rule.name,
+			}) as never,
+			rule.name,
+		);
+	}
+
+	/** Where a saved document came from, when the file itself records it. */
+	private async sourceUrlOf(path: string, kind: SourceKind): Promise<string | undefined> {
+		if (kind !== "html") return undefined;
+
+		const file = this.app.vault.getFileByPath(path);
+		if (!file) return undefined;
+
+		try {
+			const { sourceUrlOf } = await import("./web/save");
+			return await sourceUrlOf(this.app, file);
+		} catch {
+			return undefined;
+		}
 	}
 
 	/** Create a folder and its parents, quietly, if they are not already there. */
@@ -718,6 +910,7 @@ export default class ReaderPlugin extends Plugin {
 				this.app,
 				{ path: file.path, basename: file.basename, kind: kindOf(file) ?? "pdf" },
 				this.settings.sourcesFolder,
+				(t) => this.scaffoldNote(t),
 			);
 
 			// Citation identity, if Zotero knows this file. Written once, at creation, so a

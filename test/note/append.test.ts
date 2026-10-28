@@ -200,20 +200,37 @@ describe("clipping out of document order", () => {
 		expect(order).toEqual([...order].sort((a, b) => a - b));
 	});
 
-	it("leaves every clip its writing line", async () => {
+	it("leaves a writing line only under the clip you just took", async () => {
 		/*
-		 * The insert trimmed trailing blank lines with `.trim() === ""`, which is true of the
-		 * lone tab under each clip — so every insert ate the previous clip's writing line and
-		 * the note degraded a little each time.
+		 * The indented line under a clip exists so the cursor lands somewhere useful the
+		 * moment you capture something. That is worth having for the clip you just took and
+		 * worth nothing for the thirty before it — a note of unannotated clips became a list
+		 * where every second line was an empty bullet.
+		 *
+		 * So each new clip sweeps the abandoned ones and brings its own. The separate
+		 * invariant, that a line you have actually written on is never touched, is the test
+		 * below and is the one that matters.
 		 */
 		const { app, vault } = fakeApp();
 		await clipAll(app, [at("AAA", 9, 0.1, "nine"), at("BBB", 2, 0.1, "two"), at("CCC", 5, 0.1, "five")]);
 
 		const lines = (vault.files.get("n.md") ?? "").split("\n");
-		const bullets = lines.map((l, i) => [l, i] as const).filter(([l]) => l.startsWith("- "));
+		const writing = lines.filter((l) => /^\t+-[ \t]*$/.test(l));
 
-		expect(bullets).toHaveLength(3);
-		for (const [, i] of bullets) expect(lines[i + 1]).toBe("\t- ");
+		expect(lines.filter((l) => l.startsWith("- "))).toHaveLength(3);
+		expect(writing).toHaveLength(1);
+	});
+
+	it("sweeps the abandoned writing lines of earlier clips", async () => {
+		const { app, vault } = fakeApp();
+		await clipAll(app, [at("AAA", 1, 0.1, "one"), at("BBB", 2, 0.1, "two")]);
+
+		const body = vault.files.get("n.md") ?? "";
+
+		// Both clips are still there; only the stale blank line under the first one has gone.
+		expect(body).toContain("one");
+		expect(body).toContain("two");
+		expect(body.split("\n").filter((l) => /^\t+-[ \t]*$/.test(l))).toHaveLength(1);
 	});
 
 	it("keeps prose written under a clip attached to it", async () => {

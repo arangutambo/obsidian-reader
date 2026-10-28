@@ -43,9 +43,19 @@ export class WebSurface implements DocumentSurfaces {
 		this.declaredTitle = title;
 	}
 
-	static open(html: string, doc: Document = document): WebSurface {
+	/**
+	 * `loadImages` starts a document with its pictures already showing.
+	 *
+	 * The default stays off — opening an article should not tell seven CDNs your IP and the
+	 * moment you read it — but "click a placeholder every single time" is the wrong price for
+	 * someone who has decided they want pictures in their own saved articles. The decision
+	 * moves to a setting they made once, rather than being re-asked per document forever.
+	 */
+	static open(html: string, doc: Document = document, options: { loadImages?: boolean } = {}): WebSurface {
 		const article = parseArticle(html, (source) => new DOMParser().parseFromString(source, "text/html"));
-		return new WebSurface(article.sections, doc, article.title);
+		const surface = new WebSurface(article.sections, doc, article.title);
+		if (options.loadImages === true) surface.remoteImages = true;
+		return surface;
 	}
 
 	get count(): number {

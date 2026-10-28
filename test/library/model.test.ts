@@ -6,13 +6,14 @@ import {
 	nextToOpen,
 	ofState,
 	sortEntries,
+	reachedEndOf,
 	stateOf,
 	subtitleOf,
 	titleOf,
 	toEntry,
 	type LibraryEntry,
 } from "../../src/library/model";
-import { createDocument, type ReaderDocument } from "../../src/reader/document";
+import { createDocument, type ReaderDocument, type ReadingMark } from "../../src/reader/document";
 
 function doc(overrides: Partial<ReaderDocument> = {}): ReaderDocument {
 	return { ...createDocument("Sources/_decks/w2.pdf", "pdf", "Sources/w2.md"), ...overrides };
@@ -38,8 +39,31 @@ describe("stateOf", () => {
 		expect(stateOf(40, 142, 0)).toBe("reading");
 	});
 
-	it("calls a document you have reached the end of finished", () => {
-		expect(stateOf(142, 142, 9)).toBe("finished");
+	/*
+	 * Reaching the end is an observation, and filing something is a decision.
+	 *
+	 * Reader used to fuse the two, which moved a row out of the category you were working
+	 * through the moment you scrolled past the last paragraph of a transcript. Now the shelf
+	 * reports the position and offers a tick; only `autoFinish` files it for you.
+	 */
+	it("leaves a document you have reached the end of where it was", () => {
+		expect(stateOf(142, 142, 9)).toBe("reading");
+	});
+
+	it("files it as finished when asked to do that", () => {
+		expect(stateOf(142, 142, 9, { autoFinish: true })).toBe("finished");
+	});
+
+	it("says so separately when the end has been reached", () => {
+		expect(reachedEndOf(142, 142)).toBe(true);
+		expect(reachedEndOf(141, 142)).toBe(false);
+		expect(reachedEndOf(40, undefined)).toBe(false);
+	});
+
+	it("lets a hand-set mark beat anything the position implies", () => {
+		// Done with something you never opened, and back in the queue for a second pass.
+		expect(stateOf(1, 142, 0, { marked: "finished" })).toBe("finished");
+		expect(stateOf(142, 142, 9, { marked: "unread", autoFinish: true })).toBe("unread");
 	});
 
 	it("never calls a document finished when the length is unknown", () => {
@@ -148,17 +172,64 @@ describe("subtitleOf", () => {
 });
 
 /** An entry in a given reading state, built the way the shelf actually builds one. */
-function entry(o: { page: number; pages?: number; clips: number }): LibraryEntry {
+function entry(o: {
+	page: number;
+	pages?: number;
+	clips: number;
+	/** A hand-set mark, which is now the ordinary way something becomes finished. */
+	marked?: ReadingMark;
+}): LibraryEntry {
 	const clips: Record<string, unknown> = {};
 	for (let i = 0; i < o.clips; i++) clips[`c${i}`] = { surface: { kind: "pdf-page", index: 1 } };
 
 	return toEntry({
-		path: `Sources/${o.page}-${o.clips}.reader`,
-		document: doc({ view: { surface: o.page, zoom: 1, scroll: 0 }, clips: clips as never }),
+		path: `Sources/${o.page}-${o.clips}-${o.marked ?? "auto"}.reader`,
+		document: doc({
+			view: { surface: o.page, zoom: 1, scroll: 0 },
+			clips: clips as never,
+			state: o.marked,
+		}),
 		modified: 0,
 		pages: o.pages,
 	});
 }
+
+describe("a video's progress", () => {
+	const video = (view: { surface: number; time?: number; duration?: number }) =>
+		toEntry({
+			path: "Sources/talk.reader",
+			document: {
+				...createDocument("Sources/_decks/talk.html", "video", "Sources/talk.md"),
+				view: { zoom: 1, scroll: 0, ...view },
+			},
+			modified: 0,
+			pages: 90,
+		});
+
+	it("reads as a clock rather than a paragraph index", () => {
+		// 90 paragraphs of a 45-minute talk is not a page count anyone recognises.
+		expect(subtitleOf(video({ surface: 12, time: 364, duration: 2712 }))).toBe("6:04 of 45:12");
+	});
+
+	it("measures the bar by the clock, not by which paragraph is on screen", () => {
+		/*
+		 * These disagree, which is the whole point: paragraph 12 of 90 is 13%, but 6:04 into
+		 * 45:12 is 13.4% — and on a talk where the transcript stops early they diverge badly.
+		 */
+		const entry = video({ surface: 12, time: 364, duration: 2712 });
+		expect(entry.progress).toBeCloseTo(364 / 2712, 5);
+	});
+
+	it("falls back to the paragraph count before anything has been played", () => {
+		const entry = video({ surface: 45 });
+		expect(subtitleOf(entry)).toBe("p45 of 90");
+		expect(entry.progress).toBeCloseTo(0.5, 5);
+	});
+
+	it("shows the elapsed time alone when the duration is not known yet", () => {
+		expect(subtitleOf(video({ surface: 1, time: 75 }))).toBe("1:15");
+	});
+});
 
 describe("countsByState", () => {
 	it("counts each state", () => {
@@ -169,7 +240,7 @@ describe("countsByState", () => {
 		const entries = [
 			entry({ page: 1, clips: 0 }),
 			entry({ page: 4, clips: 2 }),
-			entry({ page: 10, pages: 10, clips: 1 }),
+			entry({ page: 10, pages: 10, clips: 1, marked: "finished" }),
 		];
 
 		expect(countsByState(entries)).toEqual({ unread: 1, reading: 1, finished: 1 });
@@ -195,7 +266,11 @@ describe("ofState", () => {
 });
 
 describe("nextToOpen", () => {
-	const at = (path: string, modified: number, e: { page: number; pages?: number; clips: number }) => ({
+	const at = (
+		path: string,
+		modified: number,
+		e: { page: number; pages?: number; clips: number; marked?: ReadingMark },
+	) => ({
 		...entry(e),
 		path,
 		modified,
@@ -231,7 +306,7 @@ describe("nextToOpen", () => {
 	});
 
 	it("ignores documents in another state", () => {
-		const entries = [at("done.reader", 900, { page: 10, pages: 10, clips: 1 })];
+		const entries = [at("done.reader", 900, { page: 10, pages: 10, clips: 1, marked: "finished" })];
 
 		expect(nextToOpen(entries, "reading")).toBeUndefined();
 		expect(nextToOpen(entries, "unread")).toBeUndefined();

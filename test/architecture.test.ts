@@ -33,6 +33,7 @@ const PURE_FILES = [
 	"reader/document.ts",
 	"reader/surface/surface.ts",
 	"reader/render/virtualiser.ts",
+	"reader/render/zoom.ts",
 	"reader/gesture/region.ts",
 ];
 
@@ -227,6 +228,87 @@ describe("architecture", () => {
 		}
 
 		expect(offenders).toEqual([]);
+	});
+
+	/**
+	 * The render path must not be gated on the PDF surface.
+	 *
+	 * `this.surface` is the PDF surface and nothing else. `goTo` is what advances the page
+	 * window, and the window is what causes anything to be drawn — so a guard of
+	 * `if (!surface) return` there means an EPUB and a saved article open to a blank pane with
+	 * a correct status line underneath, which is exactly what shipped. Nothing else caught it:
+	 * every piece is unit-tested and correct in isolation, and the bug was in the wiring.
+	 */
+	it("never gates the render path on the PDF surface alone", () => {
+		const source = readFileSync(path.join(SRC, "reader/view.ts"), "utf8");
+
+		const start = source.indexOf("private async goTo(");
+		expect(start, "goTo has been renamed; this test needs updating").toBeGreaterThan(-1);
+
+		const body = source.slice(start, source.indexOf("\n\tprivate ", start + 1));
+		const guard = body.slice(0, body.indexOf("window.update("));
+
+		expect(guard, "goTo returns early for every non-PDF document").not.toMatch(/this\.surface/);
+	});
+
+	/** Every document kind has to be able to report how many surfaces it has. */
+	it("counts pages for every kind of document, not just PDFs", () => {
+		const source = readFileSync(path.join(SRC, "reader/view.ts"), "utf8");
+
+		const start = source.indexOf("private get pageTotal(");
+		expect(start, "pageTotal is missing; page counts fall back to the PDF surface").toBeGreaterThan(-1);
+
+		const body = source.slice(start, source.indexOf("}", start));
+		for (const kind of ["this.surface", "this.epub", "this.web", "this.video"]) {
+			expect(body, `pageTotal ignores ${kind}`).toContain(kind);
+		}
+	});
+
+	/**
+	 * The PDF text layer must not cover a section.
+	 *
+	 * It is `position: absolute; inset: 0`, so on a rendered article it became a transparent
+	 * sheet over the whole document — 6,388px of it on one real interview. Every hit test
+	 * landed on the sheet: image placeholders could not be clicked, so pictures never loaded,
+	 * and nothing could be selected, which is the gesture the reader exists for. Confirmed with
+	 * `elementFromPoint` over both a placeholder and a paragraph of body text.
+	 */
+	it("does not lay the PDF text layer over a rendered section", () => {
+		const css = readFileSync(path.resolve(__dirname, "../src/styles/view.css"), "utf8");
+
+		const rule = /\.reader-page\.is-section\s+\.reader-page-text\s*\{([^}]*)\}/.exec(css);
+		expect(rule, "no rule stops the text layer covering a section").not.toBeNull();
+		expect(rule?.[1]).toMatch(/display:\s*none|pointer-events:\s*none/);
+	});
+
+	/**
+	 * A rename must close the document's tab before it moves anything.
+	 *
+	 * An open reader is a `TextFileView` holding the parsed sidecar in memory, and its
+	 * debounced `requestSave` writes that copy back. Rewriting the sidecar underneath it is
+	 * therefore silently undone: the first version of this feature left three correctly
+	 * renamed files beside a sidecar still naming the old two, and the reader then reported a
+	 * source that "may have been moved, renamed or deleted".
+	 *
+	 * The sidecar is also rewritten only after the files it names have landed, so it never
+	 * names something that does not exist yet.
+	 */
+	it("closes the open tab before renaming a document's files", () => {
+		const source = readFileSync(path.join(SRC, "main.ts"), "utf8");
+
+		const start = source.indexOf("private async renameDocument(");
+		expect(start, "renameDocument has been renamed; this test needs updating").toBeGreaterThan(-1);
+
+		const body = source.slice(start, source.indexOf("\n\tprivate ", start + 1));
+
+		const detach = body.indexOf("leaf.detach()");
+		const rename = body.indexOf("renameFile(");
+		const rewrite = body.indexOf("vault.modify(");
+
+		expect(detach, "the tab is never closed, so its stale copy wins").toBeGreaterThan(-1);
+		expect(detach).toBeLessThan(rename);
+		expect(rename, "the sidecar is rewritten before the files it names have moved")
+			.toBeLessThan(rewrite);
 	});
 
 	it("every file named in PURE_FILES exists", () => {

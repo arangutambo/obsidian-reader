@@ -55,3 +55,54 @@ export class ConfirmModal extends Modal {
 		this.contentEl.empty();
 	}
 }
+
+/** A one-field prompt: type a new name, press Rename. */
+export class RenameModal extends Modal {
+	private readonly title: string;
+	private readonly initial: string;
+	private readonly onSubmit: (name: string) => void;
+	private value: string;
+
+	constructor(app: App, options: { title: string; initial: string; onSubmit: (name: string) => void }) {
+		super(app);
+		this.title = options.title;
+		this.initial = options.initial;
+		this.value = options.initial;
+		this.onSubmit = options.onSubmit;
+	}
+
+	override onOpen(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		contentEl.createEl("h3", { text: this.title });
+
+		const input = contentEl.createEl("input", { cls: "reader-url-input", type: "text" });
+		input.value = this.initial;
+		input.addEventListener("input", () => (this.value = input.value));
+		input.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter") return;
+			event.preventDefault();
+			this.submit();
+		});
+
+		new Setting(contentEl)
+			.addButton((button) => button.setButtonText("Cancel").onClick(() => this.close()))
+			.addButton((button) => button.setButtonText("Rename").setCta().onClick(() => this.submit()));
+
+		// Select the stem so typing replaces the name but the caret is already in the field.
+		window.setTimeout(() => {
+			input.focus();
+			input.select();
+		}, 0);
+	}
+
+	private submit(): void {
+		const name = this.value.trim();
+		this.close();
+		if (name !== "") this.onSubmit(name);
+	}
+
+	override onClose(): void {
+		this.contentEl.empty();
+	}
+}

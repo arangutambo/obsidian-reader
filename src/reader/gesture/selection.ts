@@ -103,6 +103,50 @@ function pointOf(range: Range, start: boolean, pageRect: DOMRect): { x: number; 
 	};
 }
 
+/**
+ * Where the selection starts and ends, from the rectangles it actually covers.
+ *
+ * A collapsed range is not a reliable way to ask this. `collapse()` then
+ * `getBoundingClientRect()` returns a zero rect for a boundary inside an absolutely positioned
+ * span, and a zero rect normalises to the page's top-left corner — so the "end" of the
+ * selection resolved to the top of the page, `runBetween` took the run from the start span to
+ * whatever sits in that corner, and the trim below then threw away every span after the first.
+ *
+ * Selecting a two-line slide title captured only its first line, which is how this was found.
+ *
+ * `getClientRects()` gives one rectangle per line fragment and is not subject to that: the
+ * first is where the selection begins, the last is where it ends. The vertical centre of each
+ * is used rather than its top edge, so a point never lands in the gap between two lines and
+ * get attributed to the wrong one.
+ */
+export function endpointsOf(
+	range: Range,
+	pageRect: DOMRect,
+): { from: { x: number; y: number }; to: { x: number; y: number } } {
+	const rects = Array.from(range.getClientRects()).filter(
+		(rect) => rect.width > 0 && rect.height > 0,
+	);
+
+	if (rects.length === 0) {
+		// Nothing laid out — a range in a hidden page, or a test double. The old behaviour is
+		// still the best available answer.
+		return { from: pointOf(range, true, pageRect), to: pointOf(range, false, pageRect) };
+	}
+
+	const first = rects[0];
+	const last = rects[rects.length - 1];
+
+	const at = (x: number, y: number) => ({
+		x: (x - pageRect.left) / Math.max(1, pageRect.width),
+		y: (y - pageRect.top) / Math.max(1, pageRect.height),
+	});
+
+	return {
+		from: at(first.left, first.top + first.height / 2),
+		to: at(last.right, last.top + last.height / 2),
+	};
+}
+
 export function captureSelection(
 	selection: Selection | null,
 	pageEl: HTMLElement,
@@ -141,7 +185,8 @@ export function captureSelection(
 	 * from all over the page and drew a mark on each. Taking the run between where the drag
 	 * started and where it ended, in reading order, is what the gesture actually meant.
 	 */
-	const between = runBetween(spans, pointOf(range, true, pageRect), pointOf(range, false, pageRect));
+	const { from, to } = endpointsOf(range, pageRect);
+	const between = runBetween(spans, from, to);
 	if (between.length > 0 && between.length < covered.length) {
 		const wanted = new Set(between);
 		const trimmed = covered.filter((span) => wanted.has(span));
