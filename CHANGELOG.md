@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.0
+
+**A public API for companion plugins.** Other plugins can now build on Reading Room instead of
+reimplementing it: list documents, resolve a clip to its text, page and source, open a document
+at a clip from an `obsidian://reading-room` link, listen for new clips and opened documents, and
+write managed regions in their own namespace under the same three safety rules. Anki Desk will be the
+first user. The contract lives in `src/api/types.ts`, is versioned (`apiVersion` 1.0.0), and its
+member list is frozen by a test.
+
+**Clip actions.** Put the cursor on a clip in a note and run *Clip actions…* to send it to any
+companion that offers an action, such as making a flashcard from it.
+
+**Your API key moved to Obsidian's secure storage.** It used to sit in plain text in
+`data.json`, which syncs with the vault. On first load it is moved into Obsidian's secret storage
+under a shared name and the plain-text copy is deleted. If your key was ever synced, rotate it.
+
+**Settings**
+- *Anthropic API key* now picks a secret from Obsidian's keychain instead of a text box.
+
 ## 0.14.0
 
 **Notes arrive already shaped.** Settings now take template rules: point a kind of document

@@ -14,13 +14,25 @@
  * Marker matching is fence-aware: a marker inside a fenced code block is documentation about
  * the format, not a real marker, and must not be treated as one.
  *
+ * Namespaces: Reading Room writes `reader:` regions. Companion plugins (through the public API)
+ * write regions in their own namespace, e.g. `%% anki:begin cards %%`, under the same three rules.
+ * Every function defaults to `reader`, so existing callers are unchanged.
+ *
  * No `obsidian` import — see PLAN.md §3.1.
  */
 
 import { contentHash } from "./hash";
 
-const BEGIN = /^%%\s*reader:begin\s+([A-Za-z0-9_-]+)(?:\s+hash=([0-9a-f]+))?\s*%%\s*$/;
-const END = /^%%\s*reader:end\s+([A-Za-z0-9_-]+)\s*%%\s*$/;
+const BEGIN = /^%%\s*([a-z][a-z0-9-]*):begin\s+([A-Za-z0-9_-]+)(?:\s+hash=([0-9a-f]+))?\s*%%\s*$/;
+const END = /^%%\s*([a-z][a-z0-9-]*):end\s+([A-Za-z0-9_-]+)\s*%%\s*$/;
+
+export const DEFAULT_NAMESPACE = "reader";
+const NAMESPACE = /^[a-z][a-z0-9-]*$/;
+
+/** True for a namespace that can appear in a marker. */
+export function isValidNamespace(ns: string): boolean {
+	return NAMESPACE.test(ns);
+}
 const FENCE = /^\s*(```|~~~)/;
 
 export interface Region {
@@ -66,7 +78,7 @@ function splitLines(text: string): Line[] {
 	return lines;
 }
 
-export function findRegion(text: string, name: string): Region | null {
+export function findRegion(text: string, name: string, ns: string = DEFAULT_NAMESPACE): Region | null {
 	const lines = splitLines(text);
 	let fence: string | null = null;
 	let begin: { line: Line; hash: string | null } | null = null;
@@ -83,12 +95,12 @@ export function findRegion(text: string, name: string): Region | null {
 
 		if (begin === null) {
 			const m = BEGIN.exec(line.text);
-			if (m && m[1] === name) begin = { line, hash: m[2] ?? null };
+			if (m && m[1] === ns && m[2] === name) begin = { line, hash: m[3] ?? null };
 			continue;
 		}
 
 		const e = END.exec(line.text);
-		if (e && e[1] === name) {
+		if (e && e[1] === ns && e[2] === name) {
 			// Content excludes both marker lines and the newline that terminates the begin one.
 			const contentStart = Math.min(begin.line.end + 1, line.start);
 			const contentEnd = line.start === 0 ? 0 : line.start - 1;
@@ -111,8 +123,8 @@ export function findRegion(text: string, name: string): Region | null {
  * Render a managed region. Exported so a generator building a document from scratch emits
  * byte-identical markers to those `writeRegion` would later look for.
  */
-export function renderRegion(name: string, content: string): string {
-	return `%% reader:begin ${name} hash=${contentHash(content)} %%\n${content}\n%% reader:end ${name} %%`;
+export function renderRegion(name: string, content: string, ns: string = DEFAULT_NAMESPACE): string {
+	return `%% ${ns}:begin ${name} hash=${contentHash(content)} %%\n${content}\n%% ${ns}:end ${name} %%`;
 }
 
 /**
@@ -122,12 +134,12 @@ export function renderRegion(name: string, content: string): string {
  * Overwriting there would silently destroy the user's writing, which is the one thing this
  * module exists to prevent.
  */
-export function writeRegion(text: string, name: string, content: string): WriteResult {
-	const region = findRegion(text, name);
+export function writeRegion(text: string, name: string, content: string, ns: string = DEFAULT_NAMESPACE): WriteResult {
+	const region = findRegion(text, name, ns);
 
 	if (region === null) {
 		const separator = text === "" ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
-		return { text: `${text}${separator}${renderRegion(name, content)}\n`, status: "created" };
+		return { text: `${text}${separator}${renderRegion(name, content, ns)}\n`, status: "created" };
 	}
 
 	if (region.tampered) {
@@ -137,14 +149,14 @@ export function writeRegion(text: string, name: string, content: string): WriteR
 	if (region.content === content) return { text, status: "unchanged" };
 
 	return {
-		text: text.slice(0, region.start) + renderRegion(name, content) + text.slice(region.end),
+		text: text.slice(0, region.start) + renderRegion(name, content, ns) + text.slice(region.end),
 		status: "updated",
 	};
 }
 
 /** Everything outside the named region — the user's own prose. */
-export function stripRegion(text: string, name: string): string {
-	const region = findRegion(text, name);
+export function stripRegion(text: string, name: string, ns: string = DEFAULT_NAMESPACE): string {
+	const region = findRegion(text, name, ns);
 	if (region === null) return text;
 	return (text.slice(0, region.start) + text.slice(region.end)).replace(/\n{3,}/g, "\n\n");
 }

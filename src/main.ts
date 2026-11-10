@@ -1,4 +1,7 @@
-import { MarkdownView, Notice, Platform, Plugin, TFile } from "obsidian";
+import { MarkdownView, Notice, Platform, Plugin, SuggestModal, TFile, type App } from "obsidian";
+
+import { DEEP_LINK_ACTION, ReadingRoomApiImpl } from "./api/api";
+import type { ClipAction, ClipInfo } from "./api/types";
 
 import { Disposables } from "./core/disposables";
 import { Logger } from "./core/log";
@@ -27,6 +30,12 @@ export default class ReaderPlugin extends Plugin {
 	readonly disposables = new Disposables();
 
 	readonly log = new Logger("[reader]");
+
+	/**
+	 * The public API for companion plugins (contract and versioning in `src/api/types.ts`).
+	 * Reached by them as `app.plugins.getPlugin("democratised-read-it-later").api`.
+	 */
+	readonly api: ReadingRoomApiImpl = new ReadingRoomApiImpl(this.app);
 
 	private settingTab?: ReaderSettingTab;
 	/**
@@ -58,6 +67,8 @@ export default class ReaderPlugin extends Plugin {
 			this.settings = structuredClone(DEFAULT_SETTINGS);
 			new Notice("Reader: settings could not be read. Defaults are in use — check the console.");
 		}
+
+		await this.moveApiKeyToSecretStorage();
 
 		this.settingTab = new ReaderSettingTab(this.app, this);
 		this.addSettingTab(this.settingTab);
@@ -140,6 +151,22 @@ export default class ReaderPlugin extends Plugin {
 		 * the note has no idea which video the click came from and guessing would jump you
 		 * somewhere you were not.
 		 */
+		this.registerObsidianProtocolHandler(DEEP_LINK_ACTION, (params) => void this.openDeepLink(params.doc, params.clip));
+
+		this.addCommand({
+			id: "clip-actions",
+			name: "Clip actions…",
+			editorCallback: (editor, view) => {
+				const id = /\^hl-([0-9a-zA-Z]+)\s*$/.exec(editor.getLine(editor.getCursor().line))?.[1];
+				const notePath = view.file?.path;
+				if (!id || !notePath) {
+					new Notice("Put the cursor on a clip (a line ending in ^hl-…) first.");
+					return;
+				}
+				void this.runClipAction(notePath, id);
+			},
+		});
+
 		this.registerObsidianProtocolHandler("reader-seek", (params) => {
 			const seconds = Number(params.t);
 			if (!Number.isFinite(seconds)) return;
@@ -199,7 +226,13 @@ export default class ReaderPlugin extends Plugin {
 				new ReaderView(leaf, {
 					clipDpi: this.settings.clipDpi,
 					aiEnabled: () => this.settings.features.ai,
-					anthropicApiKey: () => this.settings.anthropicApiKey,
+					anthropicApiKey: () => this.anthropicKey(),
+					onClipAdded: (path, doc, clipId) => {
+						void this.api.clipInfo(path, doc, clipId).then((clip) => {
+							if (clip) this.api.emit("clip-added", { clip });
+						});
+					},
+					onDocumentOpened: (documentPath, notePath) => this.api.emit("document-opened", { documentPath, notePath }),
 					assetsFolder: this.settings.assetsFolder,
 					// A rendered page is 10–15 MB of canvas. Mobile gets the floor, where memory
 					// is the binding limit and a 315-page workbook is otherwise a dead tab.
@@ -1163,6 +1196,57 @@ export default class ReaderPlugin extends Plugin {
 	 * @param writeBack persist repairs made during load. Suppressed when reacting to an
 	 * external change, so two synced devices cannot ping-pong writes at each other.
 	 */
+	/** The Anthropic key, from Obsidian's secret storage (or the legacy field if that's unavailable). */
+	anthropicKey(): string {
+		const store = (this.app as App & { secretStorage?: { getSecret(id: string): string | null } }).secretStorage;
+		return store?.getSecret(this.settings.anthropicKeySecret) ?? this.settings.anthropicApiKey ?? "";
+	}
+
+	/**
+	 * The key used to sit in data.json in plain text, which syncs with the vault. Move it into
+	 * Obsidian's secret storage once, under an id other plugins can share, and blank the field.
+	 */
+	private async moveApiKeyToSecretStorage(): Promise<void> {
+		const legacy = this.settings.anthropicApiKey;
+		const store = (this.app as App & { secretStorage?: { setSecret(id: string, value: string): void } }).secretStorage;
+		if (!legacy || !store) return;
+		try {
+			store.setSecret(this.settings.anthropicKeySecret, legacy);
+			this.settings.anthropicApiKey = "";
+			await this.saveData(this.settings);
+			new Notice("Reading Room moved your Anthropic API key into Obsidian's secure storage. It used to sync in plain text, so consider rotating it.", 15_000);
+		} catch (error) {
+			this.log.error("could not move the API key into secret storage", error);
+		}
+	}
+
+	/** `obsidian://reading-room?doc=<path>&clip=<id>`: open a document, at a clip if given. */
+	private async openDeepLink(docPath: string | undefined, clipId: string | undefined): Promise<void> {
+		if (!docPath) return;
+		const file = this.app.vault.getAbstractFileByPath(docPath);
+		if (!(file instanceof TFile)) {
+			new Notice(`Reading Room: no document at ${docPath}.`);
+			return;
+		}
+		const leaf = this.app.workspace.getLeaf(false);
+		await leaf.openFile(file);
+		if (clipId && leaf.view instanceof ReaderView) leaf.view.revealClip(clipId);
+	}
+
+	private async runClipAction(notePath: string, clipId: string): Promise<void> {
+		const actions = this.api.clipActions();
+		if (!actions.length) {
+			new Notice("No clip actions yet. Companion plugins (such as Anki Desk) add them.");
+			return;
+		}
+		const clip = await this.api.findClipInNote(notePath, clipId);
+		if (!clip) {
+			new Notice("That clip isn't in a Reading Room document.");
+			return;
+		}
+		new ClipActionPicker(this.app, actions, clip).open();
+	}
+
 	async loadSettings(writeBack = true): Promise<void> {
 		const { settings, changed, notes } = migrateSettings(await this.loadData());
 		this.settings = settings;
@@ -1191,5 +1275,24 @@ export default class ReaderPlugin extends Plugin {
 		await this.loadSettings(false);
 		if (this.settingTab?.containerEl.isConnected) this.settingTab.update();
 		this.log.info("settings reloaded after external change");
+	}
+}
+
+class ClipActionPicker extends SuggestModal<ClipAction> {
+	constructor(app: App, private readonly actions: ClipAction[], private readonly clip: ClipInfo) {
+		super(app);
+		this.setPlaceholder("What should happen to this clip?");
+	}
+	getSuggestions(query: string): ClipAction[] {
+		const q = query.toLowerCase();
+		return this.actions.filter((a) => a.label.toLowerCase().includes(q));
+	}
+	renderSuggestion(action: ClipAction, el: HTMLElement): void {
+		el.setText(action.label);
+	}
+	onChooseSuggestion(action: ClipAction): void {
+		Promise.resolve(action.run(this.clip)).catch((error: unknown) => {
+			new Notice(`That action failed: ${error instanceof Error ? error.message : String(error)}`);
+		});
 	}
 }

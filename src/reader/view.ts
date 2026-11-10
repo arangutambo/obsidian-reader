@@ -52,6 +52,10 @@ import {
 export const READER_VIEW_TYPE = "reader-document";
 
 export interface ReaderViewDeps {
+	/** Public API hook: a clip was written to the note (see src/api). */
+	onClipAdded?: (documentPath: string, doc: ReaderDocument, clipId: string) => void;
+	/** Public API hook: a document was opened in the reader. */
+	onDocumentOpened?: (documentPath: string, notePath: string) => void;
 	/** Whether the AI feature is switched on. Read live, so toggling it needs no reload. */
 	aiEnabled?: () => boolean;
 	/** The API key, read at call time so it is never held in the view. */
@@ -446,6 +450,7 @@ export class ReaderView extends TextFileView {
 		try {
 			const { document, warnings } = parseDocument(data);
 			for (const warning of warnings) this.deps.log.warn(`${this.file?.path}: ${warning}`);
+			if (this.file) this.deps.onDocumentOpened?.(this.file.path, document.notePath);
 
 			const bytes = await this.readSource(document.source.path);
 			if (token !== this.loadToken) return;
@@ -463,6 +468,7 @@ export class ReaderView extends TextFileView {
 				await this.buildPages(epub.count, 1.4);
 				this.buildOutlineFrom(epub.outline());
 				this.goToPage(document.view.surface, "auto");
+				this.flushPendingReveal();
 				this.watchNote();
 				this.setStatus(`${epub.count} sections · q quote · r figure · shift = parent`);
 				return;
@@ -524,6 +530,7 @@ export class ReaderView extends TextFileView {
 				await this.buildPages(web.count, 1.4);
 				this.buildOutlineFrom(web.outline());
 				this.goToPage(document.view.surface, "auto");
+				this.flushPendingReveal();
 				this.watchNote();
 				this.setStatus(this.articleStatus());
 				return;
@@ -553,6 +560,7 @@ export class ReaderView extends TextFileView {
 			this.zoom = Math.min(4, Math.max(0.5, document.view.zoom || 1));
 			this.scroller.style.setProperty("--reader-zoom", String(this.zoom));
 			this.goToPage(document.view.surface, "auto");
+			this.flushPendingReveal();
 			this.watchNote();
 			this.setStatus(`${surface.pageCount} pages · q quote · r region · p page · shift = parent · f find · o outline`);
 		} catch (error) {
@@ -1617,6 +1625,32 @@ export class ReaderView extends TextFileView {
 	 * Following resumes, because a click on a stamp is a request to watch from there rather
 	 * than to park the video at a point and keep reading elsewhere.
 	 */
+	/**
+	 * Bring a clip into view: seek a video clip, scroll to the page of any other. Called by the
+	 * `obsidian://reading-room` deep link, possibly before the document has finished loading, in
+	 * which case the reveal waits for the first page jump.
+	 */
+	revealClip(clipId: string): void {
+		const doc = this.doc;
+		if (!doc) {
+			this.pendingReveal = clipId;
+			return;
+		}
+		const key = Object.keys(doc.clips).find((k) => k.toLowerCase() === clipId.toLowerCase());
+		const locator = key ? doc.clips[key] : undefined;
+		if (!locator) return;
+		if (locator.time !== undefined) this.seekVideo(locator.time);
+		else this.goToPage(locator.surface.index, "smooth");
+	}
+
+	private pendingReveal: string | null = null;
+
+	private flushPendingReveal(): void {
+		const id = this.pendingReveal;
+		this.pendingReveal = null;
+		if (id) this.revealClip(id);
+	}
+
 	seekVideo(seconds: number): void {
 		if (!this.video) return;
 		this.followPlayback = true;
@@ -1859,6 +1893,7 @@ export class ReaderView extends TextFileView {
 
 			doc.clips[clip.id] = clip.locator;
 			if (clip.isParent) doc.parents = [...(doc.parents ?? []), clip.id];
+			if (this.file) this.deps.onClipAdded?.(this.file.path, doc, clip.id);
 			this.requestSave();
 			this.drawMarks(index);
 

@@ -11,12 +11,7 @@
  * that escape hatch is for.
  */
 
-import {
-	App,
-	PluginSettingTab,
-	type SettingDefinitionItem,
-	type SettingGroupItem,
-} from "obsidian";
+import { App, PluginSettingTab, SecretComponent, type SettingDefinitionItem, type SettingGroupItem } from "obsidian";
 
 import { LOG_LEVELS } from "../core/log";
 import type { SourceKind } from "../reader/document";
@@ -35,6 +30,7 @@ const TRIMMED = new Set([
 	"decksFolder",
 	"zoteroDataDir",
 	"anthropicApiKey",
+	"anthropicKeySecret",
 	"progressFile",
 	"libraryPath",
 ]);
@@ -172,23 +168,17 @@ export class ReaderSettingTab extends PluginSettingTab {
 		return {
 			name: "Anthropic API key",
 			desc:
-				"Only used when you press x to transcribe a clipped region. " +
-				"Stored in plain text in this vault's data.json — so it syncs wherever the vault " +
-				"syncs, and lands in whatever backs the vault up. Leave blank to keep Reader offline.",
-			aliases: ["anthropic", "claude", "ai", "transcription"],
+				"Only used when you press x to transcribe a clipped region. Kept in Obsidian's " +
+				"secure storage (not in this vault's data.json), under a name your other plugins " +
+				"can share. Leave it unset to keep Reading Room offline.",
+			aliases: ["anthropic", "claude", "ai", "transcription", "secret", "key"],
 			render: (setting) => {
-				setting.addText((text) => {
-					text.inputEl.type = "password";
-					text.inputEl.autocomplete = "off";
-
-					return text
-						.setPlaceholder("sk-ant-…")
-						.setValue(this.plugin.settings.anthropicApiKey)
-						.onChange((value) => {
-							this.plugin.settings.anthropicApiKey = value.trim();
-							this.save();
-						});
-				});
+				setting.addComponent((el) =>
+					new SecretComponent(this.app, el).setValue(this.plugin.settings.anthropicKeySecret).onChange((value) => {
+						this.plugin.settings.anthropicKeySecret = value.trim() || "anthropic-api-key";
+						this.save();
+					}),
+				);
 			},
 		};
 	}

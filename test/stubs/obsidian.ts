@@ -284,6 +284,9 @@ export class Setting {
 	addButton(): this {
 		return this;
 	}
+	addComponent(): this {
+		return this;
+	}
 	addExtraButton(): this {
 		return this;
 	}
@@ -363,4 +366,40 @@ export class Modal {
 	close(): void {}
 	onOpen(): void {}
 	onClose(): void {}
+}
+
+/** Obsidian's event emitter, enough for the public API (`on`, `offref`, `trigger`). */
+export class Events {
+	private handlers = new Map<string, Set<(...data: unknown[]) => unknown>>();
+	on(name: string, callback: (...data: unknown[]) => unknown): { name: string; callback: (...data: unknown[]) => unknown } {
+		if (!this.handlers.has(name)) this.handlers.set(name, new Set());
+		this.handlers.get(name)!.add(callback);
+		return { name, callback };
+	}
+	offref(ref: { name: string; callback: (...data: unknown[]) => unknown }): void {
+		this.handlers.get(ref.name)?.delete(ref.callback);
+	}
+	trigger(name: string, ...data: unknown[]): void {
+		for (const h of this.handlers.get(name) ?? []) h(...data);
+	}
+}
+
+export class SuggestModal<T> {
+	constructor(public app: unknown) {}
+	setPlaceholder(_p: string): void {}
+	open(): void {}
+	close(): void {}
+	getSuggestions(_q: string): T[] {
+		return [];
+	}
+}
+
+export class SecretComponent {
+	constructor(_app: unknown, _el: unknown) {}
+	setValue(_v: string): this {
+		return this;
+	}
+	onChange(_cb: (v: string) => unknown): this {
+		return this;
+	}
 }

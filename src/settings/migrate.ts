@@ -255,6 +255,7 @@ export function migrateSettings(
 		),
 		zoteroDataDir: asString(data.zoteroDataDir, DEFAULT_SETTINGS.zoteroDataDir),
 		anthropicApiKey: asString(data.anthropicApiKey, DEFAULT_SETTINGS.anthropicApiKey),
+		anthropicKeySecret: asString(data.anthropicKeySecret, DEFAULT_SETTINGS.anthropicKeySecret) || DEFAULT_SETTINGS.anthropicKeySecret,
 		libraryPath: asString(data.libraryPath, DEFAULT_SETTINGS.libraryPath),
 		progressFile: asString(data.progressFile, DEFAULT_SETTINGS.progressFile),
 		highlightColours: coerceColours(data.highlightColours, notes),

@@ -132,6 +132,11 @@ export interface ReaderSettings {
 	 */
 	anthropicApiKey: string;
 	/**
+	 * Id of the Anthropic key in Obsidian's secret storage. Shared with companion plugins, so it
+	 * is stored once. The plain-text `anthropicApiKey` above is migrated into it on load.
+	 */
+	anthropicKeySecret: string;
+	/**
 	 * Absolute path to the external library holding originals — EPUBs, full PDFs, decks.
 	 * Deliberately outside the vault: this vault is already 2.7 GB.
 	 */
@@ -238,6 +243,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
 	excalidrawWorkingRoom: 66,
 	zoteroDataDir: "",
 	anthropicApiKey: "",
+	anthropicKeySecret: "anthropic-api-key",
 	libraryPath: "",
 	progressFile: "Sources/.reader-progress.json",
 	highlightColours: [],

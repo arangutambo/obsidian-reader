@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { contentHash } from "../../src/core/hash";
-import { findRegion, stripRegion, writeRegion } from "../../src/core/managed-region";
+import { findRegion, isValidNamespace, renderRegion, stripRegion, writeRegion } from "../../src/core/managed-region";
 
 const NAME = "highlights";
 
@@ -140,5 +140,42 @@ describe("managed regions", () => {
 		it("is a no-op when there is no region", () => {
 			expect(stripRegion("Mine.", NAME)).toBe("Mine.");
 		});
+	});
+});
+
+describe("namespaces (public API v1)", () => {
+	const note = "# Note\n\nMy prose.\n";
+
+	it("keeps a companion's region apart from Reading Room's, even with the same name", () => {
+		let t = writeRegion(note, "cards", "reader content").text;
+		t = writeRegion(t, "cards", "anki content", "anki").text;
+		expect(t).toContain("%% reader:begin cards");
+		expect(t).toContain("%% anki:begin cards");
+		expect(findRegion(t, "cards")?.content).toBe("reader content");
+		expect(findRegion(t, "cards", "anki")?.content).toBe("anki content");
+		const again = writeRegion(t, "cards", "anki v2", "anki");
+		expect(again.status).toBe("updated");
+		expect(findRegion(again.text, "cards")?.content).toBe("reader content");
+	});
+
+	it("reports a hand-edit inside a companion region as a conflict and writes nothing", () => {
+		const t = writeRegion(note, "cards", "generated", "anki").text.replace("generated", "edited by hand");
+		const r = writeRegion(t, "cards", "regenerated", "anki");
+		expect(r.status).toBe("conflict");
+		expect(r.text).toBe(t);
+	});
+
+	it("leaves existing reader: markers working with no namespace argument", () => {
+		const t = renderRegion("highlights", "x");
+		expect(t.startsWith("%% reader:begin highlights hash=")).toBe(true);
+		expect(findRegion(t, "highlights")?.content).toBe("x");
+		expect(findRegion(t, "highlights", "anki")).toBeNull();
+	});
+
+	it("validates namespaces", () => {
+		expect(isValidNamespace("anki")).toBe(true);
+		expect(isValidNamespace("course-2")).toBe(true);
+		expect(isValidNamespace("Anki")).toBe(false);
+		expect(isValidNamespace("a b")).toBe(false);
 	});
 });

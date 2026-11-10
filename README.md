@@ -233,9 +233,35 @@ box around an equation and get `$$…$$` back, or a table as markdown.
 The result **always** opens in an editable box before anything is written. It is
 a suggestion you accept, never a silent write.
 
-> **Your API key is stored in plain text** in this vault's `data.json`, which
-> means it syncs wherever your vault syncs and lands in whatever backs it up.
-> Leave the key blank to keep Reader completely offline.
+> **Your API key lives in Obsidian's secure storage**, not in this vault's `data.json`,
+> under a name your other plugins can share. Older versions kept it in plain text; it is
+> moved automatically on first load (rotate it if it was ever synced). Leave it unset to
+> keep Reading Room completely offline.
+
+## For plugin developers: the public API
+
+Other plugins can build on Reading Room through a small, versioned API: list documents, resolve
+a clip (`^hl-…`) to its text, page and source, open a document at a clip with an
+`obsidian://reading-room?doc=…&clip=…` link, add actions to the **Clip actions…** command
+(for example "Make a card"), listen for `clip-added` and `document-opened`, and write managed
+regions in your own namespace (`%% yourplugin:begin name %%`) under the same safety rules Reading
+Room follows: never outside the markers, and a hand-edited region is left alone with its content
+saved to a `.conflict.md` sibling.
+
+Copy [`src/api/types.ts`](src/api/types.ts) into your plugin (it has no runtime dependency) and:
+
+```ts
+import { getReadingRoomApi } from "./reading-room-api";
+
+this.app.workspace.onLayoutReady(() => {
+	const rr = getReadingRoomApi(this.app); // null if missing, disabled or another major version
+	if (!rr) return;
+	this.register(rr.registerClipAction({ id: "my-plugin:do-thing", label: "Do the thing", run: (clip) => console.log(clip.text) }));
+	this.registerEvent(rr.on("clip-added", ({ clip }) => console.log("new clip", clip.id)));
+});
+```
+
+`apiVersion` follows semver: minor versions only add; anything removed or changed is a new major.
 
 ## Settings
 
@@ -266,7 +292,7 @@ importers, and AI.
 
 ```bash
 npm install
-npm test          # 829 tests
+npm test          # 965 tests
 npm run build     # typecheck + bundle
 npm run install-local
 ```
